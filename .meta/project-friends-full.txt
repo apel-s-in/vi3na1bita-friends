@@ -56,7 +56,7 @@ vi3na1bita-friends/
 ├── styles.css
 └── voice-call-ui.js
 
-Сгенерировано: 2026-12-07 21:37:46 UTC
+Сгенерировано: 2026-12-07 21:56:47 UTC
 
 //=================================================
 // FILE: /.github/workflows/deploy.yml
@@ -1946,6 +1946,8 @@ export default EMBEDDED_FRIENDS_RPC;
 // FILE: /friends-core.js
 // /Friends/friends-core.js
 // Data + identity + network для модуля Друзья. Без DOM.
+import { assertServerAvailable, registerServerBackoff } from '../scripts/core/social-session.js';
+import { meteredJsonFetch, recordSuppressedCloudAttempt } from '../scripts/core/cloud-usage-meter.js';
 import { FriendsCrypto } from './friends-crypto.js?v=9.5.0';
 const SIGNALING_URL = 'https://functions.yandexcloud.net/d4e2epg33mkshjoar6av';
 export const CHAT_E2EE_V2 = true;
@@ -1984,6 +1986,8 @@ export class FriendsCore {
     this._snapshot = { revision: '', friends: [], presence: {}, at: 0, pending: null };
     this._profiles = new Map();
     this.onError = () => {};
+    this._backgroundQueue = Promise.resolve();
+    this._backgroundRequests = new Map();
     this.chatE2eeV2 = CHAT_E2EE_V2;
     this.crypto = new FriendsCrypto({ request: (action, data) => this._req(action, data) });
   }
@@ -2010,74 +2014,62 @@ export class FriendsCore {
     return !!(this.identity?.friendId && this.identity?.yandexLinked && this.identity?.socialSession && Number(this.identity?.sessionExpiresAt || 0) > Date.now());
   }
   async _fetch(action, data = {}, { signed = true } = {}) {
+    // Same cooldown as the main application. Check again when queued work starts.
+    assertServerAvailable(action);
     const requestBody = JSON.stringify({
       action,
       ...(signed ? { displayName: this.identity.displayName, avatarUrl: this.identity.avatar } : {}),
       ...data
     });
-    const startedAt = performance.now();
-    let status = 0;
-    let responseText = '';
-
+    let response;
+    let result;
     try {
-      const response = await fetch(this.signalingUrl, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
-          ...(signed ? { 'X-Vi3-Session': this.identity.socialSession } : {})
-        },
-        credentials: 'omit',
-        mode: 'cors',
-        body: requestBody
-      });
-      status = response.status;
-      responseText = await response.text();
-      const result = jsonParse(responseText) || {};
-
-      globalThis.CloudUsageMeter?.record?.({
-        service: 'cloud_functions',
-        operation: 'invoke',
+      ({ response, result } = await meteredJsonFetch(this.signalingUrl, {
         action,
-        host: new URL(this.signalingUrl).host,
-        status,
-        requestBytes: byteLength(requestBody),
-        responseBytes: byteLength(responseText),
-        durationMs: performance.now() - startedAt,
-        serverUsage: result.usage,
-        exact: true
-      });
-
-      if (!response.ok || result.ok === false) {
-        const error = new Error(`${action}: ${result.error || result.reason || `http_${response.status}`}`);
-        error.status = response.status;
-        error.action = action;
-        this.onError(error);
-        throw error;
-      }
-      return result;
+        init: {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json', Accept: 'application/json',
+            ...(signed ? { 'X-Vi3-Session': this.identity.socialSession } : {})
+          },
+          credentials: 'omit', mode: 'cors', body: requestBody
+        }
+      }));
     } catch (error) {
-      if (!status) {
-        globalThis.CloudUsageMeter?.record?.({
-          service: 'cloud_functions',
-          operation: 'invoke',
-          action,
-          host: new URL(this.signalingUrl).host,
-          status: 0,
-          requestBytes: byteLength(requestBody),
-          responseBytes: byteLength(responseText),
-          durationMs: performance.now() - startedAt,
-          exact: true
-        });
-        this.onError(error);
-        throw new Error('network_unreachable');
-      }
+      this.onError(error);
       throw error;
     }
+    registerServerBackoff(response);
+    if (!response.ok || result.ok === false) {
+      const error = new Error(`${action}: ${result.error || result.reason || `http_${response.status}`}`);
+      error.status = response.status;
+      error.action = action;
+      this.onError(error);
+      throw error;
+    }
+    return result;
   }
   async _req(action, data = {}) {
     if (!this.isReady()) throw new Error('friends_identity_required');
-    return this._fetch(action, data, { signed: true });
+    const background = ['friends_snapshot', 'presence_heartbeat', 'push_poll'].includes(action);
+    if (!background) return this._fetch(action, data, { signed: true });
+    // Coalesce identical pending background reads; different reads run sequentially.
+    if (this._backgroundRequests.has(action)) {
+      recordSuppressedCloudAttempt({ action, reason: 'single_flight_join' });
+      return this._backgroundRequests.get(action);
+    }
+    const identity = this.identity;
+    const run = () => {
+      if (this.identity !== identity || !this.isReady()) throw new Error('friends_identity_changed');
+      return this._fetch(action, data, { signed: true });
+    };
+    const request = this._backgroundQueue.then(run, run);
+    this._backgroundQueue = request.catch(() => null);
+    this._backgroundRequests.set(action, request);
+    try { return await request; }
+    finally {
+      if (this._backgroundRequests.get(action) === request) this._backgroundRequests.delete(action);
+    }
   }
   async register() {
     await this.crypto.ensureDevice();
