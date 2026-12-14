@@ -3,7 +3,7 @@ import { traceFriends } from '../scripts/core/friends-diagnostics.js';
 // Data + identity + network для модуля Друзья. Без DOM.
 import { assertServerAvailable, registerServerBackoff } from '../scripts/core/social-session.js';
 import { meteredJsonFetch, recordSuppressedCloudAttempt } from '../scripts/core/cloud-usage-meter.js';
-import { FriendsCrypto } from './friends-crypto.js?v=9.6.7';
+import { FriendsCrypto } from './friends-crypto.js?v=9.6.8';
 const SIGNALING_URL = 'https://functions.yandexcloud.net/d4e2epg33mkshjoar6av';
 export const CHAT_E2EE_V2 = true;
 const safe = v => String(v == null ? '' : v).trim();
