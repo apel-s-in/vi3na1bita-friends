@@ -199,6 +199,15 @@ export const mountFriendsUI = (root, core, { onGameInvite = null, onEnableWebPus
     const ov = document.createElement('div');
     ov.className = 'vf-modal-ov';
     ov.innerHTML = `<div class="vf-modal">${html}</div>`;
+    if (!window.__vfScrollCleanup) {
+      window.__vfScrollCleanup = new MutationObserver(() => {
+        if (!document.querySelector('.vf-modal-ov')) {
+          document.documentElement.classList.remove('vf-modal-lock');
+          document.body.classList.remove('vf-modal-lock');
+        }
+      });
+      window.__vfScrollCleanup.observe(document.body,{childList:true,subtree:true});
+    }
     document.documentElement.classList.add('vf-modal-lock');
     document.body.classList.add('vf-modal-lock');
     el.append(ov);

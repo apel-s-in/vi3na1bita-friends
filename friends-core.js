@@ -1,3 +1,4 @@
+import { traceFriends } from '../scripts/core/friends-diagnostics.js';
 // /Friends/friends-core.js
 // Data + identity + network для модуля Друзья. Без DOM.
 import { assertServerAvailable, registerServerBackoff } from '../scripts/core/social-session.js';
@@ -67,7 +68,7 @@ export class FriendsCore {
   isReady() {
     return !!(this.identity?.friendId && this.identity?.yandexLinked && this.identity?.socialSession && Number(this.identity?.sessionExpiresAt || 0) > Date.now());
   }
-  async _fetch(action, data = {}, { signed = true } = {}) {
+  async _fetchRaw(action, data = {}, { signed = true } = {}) {
     // Same cooldown as the main application. Check again when queued work starts.
     assertServerAvailable(action);
     const requestBody = JSON.stringify({
@@ -103,12 +104,19 @@ export class FriendsCore {
     }
     return result;
   }
+  async _fetch(action,data={},options={}) {
+    const start=performance.now();
+    traceFriends('rpc_start',{action,source:'friends_core'});
+    try {const result=await this._fetchRaw(action,data,options);traceFriends('rpc_end',{action,source:'friends_core',outcome:'ok',durationMs:performance.now()-start});return result;}
+    catch(error){traceFriends('rpc_end',{action,source:'friends_core',outcome:error.status===429?'backoff':'error',status:error.status,durationMs:performance.now()-start});throw error;}
+  }
   async _req(action, data = {}) {
     if (!this.isReady()) throw new Error('friends_identity_required');
     const background = ['friends_snapshot', 'presence_heartbeat', 'push_poll'].includes(action);
     if (!background) return this._fetch(action, data, { signed: true });
     // Coalesce identical pending background reads; different reads run sequentially.
     if (this._backgroundRequests.has(action)) {
+      traceFriends('rpc_coalesced',{action,source:'friends_core',outcome:'joined'});
       recordSuppressedCloudAttempt({ action, reason: 'single_flight_join' });
       return this._backgroundRequests.get(action);
     }
