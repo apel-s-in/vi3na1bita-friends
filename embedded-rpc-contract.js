@@ -70,7 +70,8 @@ const CORE_METHODS = [
   'listGameInvites',
   'respondGameInvite',
   'listGameInviteBlocks',
-  'setGameInviteBlock'
+  'setGameInviteBlock',
+  'resetWaitingGame'
 ];
 
 const DANGEROUS = Object.freeze({

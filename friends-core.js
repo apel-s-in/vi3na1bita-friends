@@ -108,7 +108,7 @@ export class FriendsCore {
     const start=performance.now();
     traceFriends('rpc_start',{action,source:'friends_core'});
     try {const result=await this._fetchRaw(action,data,options);traceFriends('rpc_end',{action,source:'friends_core',outcome:'ok',durationMs:performance.now()-start});return result;}
-    catch(error){traceFriends('rpc_end',{action,source:'friends_core',outcome:error.status===429?'backoff':'error',status:error.status,durationMs:performance.now()-start});throw error;}
+    catch(error){traceFriends('rpc_end',{action,source:'friends_core',outcome:error.status===429?'backoff':'error',status:error.status,code:error.message,durationMs:performance.now()-start});throw error;}
   }
   async _req(action, data = {}) {
     if (!this.isReady()) throw new Error('friends_identity_required');
@@ -352,6 +352,7 @@ export class FriendsCore {
   async sendPush({ toFriendId, kind = 'GENERIC', text = '', gameId = '' } = {}) {
     return this._req('push_send', { toFriendId: safe(toFriendId), kind: safe(kind || 'GENERIC').slice(0, 40), text: safe(text).slice(0, 300), gameId: safe(gameId) });
   }
+  async resetWaitingGame({confirm=false}={}) { return this._req('game_reset_waiting',{confirm:!!confirm,gameId:'war_hearts'}); }
   async createGameInvite({toFriendId,gameId='war_hearts',requestId}={}) { return this._req('game_invite_create_v2',{toFriendId:safe(toFriendId),gameId:safe(gameId),requestId:safe(requestId)}); }
   async getGameInvite(inviteId) { return this._req('game_invite_get_v2',{inviteId:safe(inviteId)}); }
   async listGameInvites({cursor='',revision=''}={}) { return this._req('game_invite_list_v2',{cursor:safe(cursor),revision:safe(revision)}); }
