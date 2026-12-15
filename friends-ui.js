@@ -274,12 +274,16 @@ export const mountFriendsUI = (root, core, { onGameInvite = null, onEnableWebPus
       b.addEventListener('click', async () => {
         const gameId = b.dataset.game;
         if (b.disabled) return;
+        const oldLabel = b.textContent;
         b.disabled = true;
+        b.setAttribute('aria-busy', 'true');
+        b.classList.remove('vf-sec');
+        b.textContent = 'Создаём приглашение…';
         try {
           if (typeof onGameInvite !== 'function') throw new Error('Запуск игры недоступен');
           await onGameInvite({ friendId, gameId });
           ov.vfClose?.();
-        } catch (error) { b.disabled = false; toast(error.message); }
+        } catch (error) { b.disabled = false; b.removeAttribute('aria-busy'); b.classList.add('vf-sec'); b.textContent = oldLabel; toast(error.message); }
       });
     });
     ov.querySelector('[data-a="chat"]')?.addEventListener('click', () => {
