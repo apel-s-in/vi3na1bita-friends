@@ -16,11 +16,18 @@ const HOST_METHODS = [
   'getEmbeddedIdentity',
   'getEmbeddedWebPushEnabled',
   'enableEmbeddedWebPush',
-  'setEmbeddedFriendsActive'
+  'setEmbeddedFriendsActive',
+  'createPrivateGameInvite',
+  'openPrivateGameInvite'
 ];
 
 const CORE_METHODS = [
   'register',
+  'getGameInvite',
+  'listGameInvites',
+  'respondGameInvite',
+  'listGameInviteBlocks',
+  'setGameInviteBlock',
   'getFriendsSnapshot',
   'getFriendList',
   'getPresence',
@@ -58,7 +65,12 @@ const CORE_METHODS = [
   'getRoom',
   'sendVoiceSignal',
   'pollVoiceSignals',
-  'ackVoiceSignals'
+  'ackVoiceSignals',
+  'getGameInvite',
+  'listGameInvites',
+  'respondGameInvite',
+  'listGameInviteBlocks',
+  'setGameInviteBlock'
 ];
 
 const DANGEROUS = Object.freeze({

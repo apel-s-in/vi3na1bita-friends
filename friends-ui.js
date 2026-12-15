@@ -87,7 +87,7 @@ const renderFriendsGuide = webPushEnabled => `
     </div>
   </section>
 `;
-export const mountFriendsUI = (root, core, { onGameInvite = null, onEnableWebPush = null, getUnread = null, getWebPushEnabled = null, onUnreadClick = null, onChatOpened = null, onVoiceOpened = null, onVoiceStateChange = null } = {}) => {
+export const mountFriendsUI = (root, core, { onGameInvite = null, onEnableWebPush = null, getUnread = null, getWebPushEnabled = null, onUnreadClick = null, onChatOpened = null, onVoiceOpened = null, onVoiceStateChange = null, onPrivateInviteStart = null } = {}) => {
   if (!root) return null;
   const el = document.createElement('section');
   el.className = 'vf-wrap';
@@ -109,7 +109,14 @@ export const mountFriendsUI = (root, core, { onGameInvite = null, onEnableWebPus
     const webPushEnabled = typeof getWebPushEnabled === 'function' && getWebPushEnabled();
     return `
       ${renderFriendsGuide(webPushEnabled)}
-      <div class="vf-list">
+      <nav class="vf-private-invite-tabs" aria-label="Социальные разделы">
+        <button type="button" data-social-tab="friends" aria-selected="true">Друзья</button>
+        <button type="button" data-social-tab="invites">Приглашения</button>
+        <button type="button" data-social-tab="blocked">Заблокированные</button>
+      </nav>
+      <section class="vf-private-invites" data-private-invites hidden></section>
+      <section class="vf-private-blocks" data-private-blocks hidden></section>
+      <div class="vf-list" data-friend-list>
       ${
         friends.length
           ? friends
@@ -161,7 +168,17 @@ export const mountFriendsUI = (root, core, { onGameInvite = null, onEnableWebPus
       el.innerHTML = `<div class="vf-empty"><span>⚠️</span><b>Не удалось загрузить</b><small>${esc(err.message)}</small></div>`;
     }
   };
+  const renderPrivateInvites = async () => {
+    const box=el.querySelector('[data-private-invites]');if(!box)return;
+    box.hidden=false;el.querySelector('[data-friend-list]')?.setAttribute('hidden','');el.querySelector('[data-private-blocks]')?.setAttribute('hidden','');
+    box.innerHTML='<div class="vf-empty"><span>⏳</span><b>Загружаем приглашения…</b></div>';
+    try{const res=await core.listGameInvites();const items=res.invites||[];box.innerHTML=items.length?items.map(x=>`<article class="vf-private-invite" data-invite="${esc(x.id)}"><b>${esc(x.role==='sender'?x.toName||'Ваше приглашение':x.fromName||'Друг')}</b><small>${esc(x.gameId)} · ${esc(x.status)}</small><div class="vf-private-invite-actions">${x.role==='recipient'&&['pending','deferred'].includes(x.status)?`<button data-invite-action="accept">Играть</button><button data-invite-action="defer">Через 10 минут</button><button data-invite-action="decline">Отклонить</button>`:''}${x.role==='sender'&&x.status==='accepted'?'<button data-invite-action="start">Начать игру</button>':''}${x.role==='recipient'&&x.status==='ready'?'<button data-invite-action="connect">Подключиться</button>':''}${x.role==='sender'&&['pending','deferred'].includes(x.status)?'<button data-invite-action="remind">Напомнить</button>':''}${x.role==='sender'&&['pending','accepted','deferred'].includes(x.status)?'<button data-invite-action="cancel">Отменить</button>':''}<button data-invite-action="chat">Чат</button><button data-invite-action="block">Заблокировать</button></div></article>`).join(''):'<div class="vf-empty"><span>🎮</span><b>Активных приглашений нет</b></div>';
+    box.querySelectorAll('[data-invite-action]').forEach(button=>button.onclick=async()=>{const item=items.find(v=>v.id===button.closest('[data-invite]')?.dataset.invite);if(!item)return;button.disabled=true;try{const action=button.dataset.inviteAction;if(action==='chat')return void openChat(item.role==='sender'?item.to:item.from);if(action==='connect'){await onPrivateInviteStart?.({invite:item});return;}if(action==='block'){await core.setGameInviteBlock(item.role==='sender'?item.to:item.from,true);}else{const r=await core.respondGameInvite(item.id,action);if(action==='start'&&r.invite)onPrivateInviteStart?.(r);}await renderPrivateInvites();}catch(e){toast(e.message||'Не удалось выполнить действие');}finally{button.disabled=false;}});
+    }catch(e){box.innerHTML=`<div class="vf-empty"><b>Не удалось загрузить приглашения</b><small>${esc(e.message)}</small></div>`;}
+  };
+  const renderPrivateBlocks=async()=>{const box=el.querySelector('[data-private-blocks]');if(!box)return;box.hidden=false;el.querySelector('[data-private-invites]')?.setAttribute('hidden','');el.querySelector('[data-friend-list]')?.setAttribute('hidden','');try{const res=await core.listGameInviteBlocks();const list=res.items||[];box.innerHTML=list.length?list.map(x=>`<article class="vf-private-invite"><b>${esc(x.friendId)}</b><button data-unblock="${esc(x.friendId)}">Разблокировать</button></article>`).join(''):'<div class="vf-empty"><span>✓</span><b>Список блокировок пуст</b></div>';box.querySelectorAll('[data-unblock]').forEach(b=>b.onclick=async()=>{await core.setGameInviteBlock(b.dataset.unblock,false);await renderPrivateBlocks();});}catch(e){box.innerHTML=`<div class="vf-empty"><small>${esc(e.message)}</small></div>`;}};
   const bindList = () => {
+    el.querySelectorAll('[data-social-tab]').forEach(tab=>tab.onclick=()=>{el.querySelectorAll('[data-social-tab]').forEach(x=>x.setAttribute('aria-selected',String(x===tab)));if(tab.dataset.socialTab==='invites')void renderPrivateInvites();else if(tab.dataset.socialTab==='blocked')void renderPrivateBlocks();else{el.querySelector('[data-private-invites]')?.setAttribute('hidden','');el.querySelector('[data-private-blocks]')?.setAttribute('hidden','');el.querySelector('[data-friend-list]')?.removeAttribute('hidden');}});
     el.querySelector('[data-act="add"]')?.addEventListener('click', openAddModal);
     el.querySelector('[data-act="refresh"]')?.addEventListener('click', async event => {
       const button = event.currentTarget;

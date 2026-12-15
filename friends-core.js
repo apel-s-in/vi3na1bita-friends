@@ -352,6 +352,13 @@ export class FriendsCore {
   async sendPush({ toFriendId, kind = 'GENERIC', text = '', gameId = '' } = {}) {
     return this._req('push_send', { toFriendId: safe(toFriendId), kind: safe(kind || 'GENERIC').slice(0, 40), text: safe(text).slice(0, 300), gameId: safe(gameId) });
   }
+  async createGameInvite({toFriendId,gameId='war_hearts',requestId}={}) { return this._req('game_invite_create_v2',{toFriendId:safe(toFriendId),gameId:safe(gameId),requestId:safe(requestId)}); }
+  async getGameInvite(inviteId) { return this._req('game_invite_get_v2',{inviteId:safe(inviteId)}); }
+  async listGameInvites({cursor='',revision=''}={}) { return this._req('game_invite_list_v2',{cursor:safe(cursor),revision:safe(revision)}); }
+  async respondGameInvite(inviteId,response) { return this._req('game_invite_respond_v2',{inviteId:safe(inviteId),response:safe(response)}); }
+  async connectGameInvite(inviteId,instanceId) { return this._req('game_invite_connect_v2',{inviteId:safe(inviteId),instanceId:safe(instanceId)}); }
+  async listGameInviteBlocks({cursor=''}={}) { return this._req('game_invite_blocks_v2',{cursor:safe(cursor)}); }
+  async setGameInviteBlock(friendId,blocked=true) { return this._req('game_invite_block_v2',{friendId:safe(friendId),blocked:!!blocked}); }
   async getPushes() {
     const device = await this.crypto.ensureDevice();
     const res = await this._req('push_poll', { deviceId: device.deviceId });
