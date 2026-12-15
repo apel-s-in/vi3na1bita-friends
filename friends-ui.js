@@ -1,9 +1,9 @@
 // /Friends/friends-ui.js
 // UI поверх FriendsCore: список друзей + добавление (ссылка/код/QR/почта).
-import { getPlayableGames } from './games-registry.js?v=9.6.18';
-import { createFriendsModalAdapter } from './modal-adapter.js?v=9.6.18';
-import { openTextChatModal } from './chat-text-ui.js?v=9.6.18';
-import { openVoiceCallUi } from './voice-call-ui.js?v=9.6.18';
+import { getPlayableGames } from './games-registry.js?v=9.6.19';
+import { createFriendsModalAdapter } from './modal-adapter.js?v=9.6.19';
+import { openTextChatModal } from './chat-text-ui.js?v=9.6.19';
+import { openVoiceCallUi } from './voice-call-ui.js?v=9.6.19';
 const esc = v => String(v || '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' })[c]);
 const renderFeatureCards = () => `
   <div class="friends-feature-grid">
