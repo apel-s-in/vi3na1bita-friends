@@ -56,7 +56,7 @@ vi3na1bita-friends/
 ├── styles.css
 └── voice-call-ui.js
 
-Сгенерировано: 2026-12-15 12:00:34 UTC
+Сгенерировано: 2026-12-15 13:03:53 UTC
 
 //=================================================
 // FILE: /.github/workflows/deploy.yml
@@ -1012,6 +1012,18 @@ Social layer (friends / chat / push / game invites) for vi3na1bita ecosystem.
 
 .vf-private-invite-tabs{display:flex;gap:8px;margin:10px 0;overflow:auto}.vf-private-invite-tabs button,.vf-private-invite-actions button,.vf-private-blocks button{border:1px solid rgba(255,255,255,.14);border-radius:10px;padding:8px 11px;background:rgba(255,255,255,.06);color:inherit}.vf-private-invite-tabs button[aria-selected="true"]{background:rgba(128,93,255,.28);border-color:rgba(160,130,255,.55)}.vf-private-invite[hidden],.vf-private-invites[hidden],.vf-private-blocks[hidden],.vf-list[hidden]{display:none!important}.vf-private-invite{padding:12px;margin:8px 0;border:1px solid rgba(255,255,255,.12);border-radius:14px;background:rgba(255,255,255,.035)}.vf-private-invite small{display:block;opacity:.7;margin-top:4px}.vf-private-invite-actions{display:flex;gap:6px;flex-wrap:wrap;margin-top:10px}
 
+/* Private invite navigation: two stable rows, no horizontal scrolling. */
+.vf-private-invite-tabs{display:grid!important;grid-template-columns:repeat(2,minmax(0,1fr));grid-template-areas:"invites invites" "friends blocked";gap:7px;margin:12px 0 10px;overflow:visible!important;width:100%;box-sizing:border-box}
+.vf-private-invite-tabs [data-social-tab="invites"]{grid-area:invites}
+.vf-private-invite-tabs [data-social-tab="friends"]{grid-area:friends}
+.vf-private-invite-tabs [data-social-tab="blocked"]{grid-area:blocked}
+.vf-private-invite-tabs button{min-width:0;min-height:42px;white-space:normal;line-height:1.2;display:flex;justify-content:center;align-items:center;gap:7px;border-radius:12px;background:rgba(255,255,255,.055);color:var(--vf-muted);border:1px solid rgba(255,255,255,.13);font-weight:800;font-size:12px;transition:background .16s,border-color .16s,transform .16s}
+.vf-private-invite-tabs button.is-active,.vf-private-invite-tabs button[aria-selected="true"]{background:linear-gradient(110deg,rgba(255,49,89,.28),rgba(132,91,255,.3));border-color:rgba(173,145,255,.85);color:#fff;box-shadow:0 0 0 1px rgba(157,120,255,.16),0 6px 18px rgba(94,56,200,.2)}
+.vf-private-invite-tabs [data-social-tab="invites"].is-active{transform:translateY(-1px)}
+.vf-private-invite-actions{display:grid!important;grid-template-columns:minmax(0,1fr)!important;gap:9px!important}
+.vf-private-invite-actions button,.vf-private-blocks button{width:100%;min-height:42px;white-space:normal;line-height:1.25;font-weight:750}
+.vf-list,.vf-private-invites,.vf-private-blocks{min-width:0;max-width:100%;overflow-x:hidden}
+
 //=================================================
 // FILE: /.github/workflows/validate.yml
 name: Validate Friends module
@@ -1883,7 +1895,8 @@ const CORE_METHODS = [
   'listGameInvites',
   'respondGameInvite',
   'listGameInviteBlocks',
-  'setGameInviteBlock'
+  'setGameInviteBlock',
+  'resetWaitingGame'
 ];
 
 const DANGEROUS = Object.freeze({
@@ -2068,7 +2081,7 @@ export class FriendsCore {
     const start=performance.now();
     traceFriends('rpc_start',{action,source:'friends_core'});
     try {const result=await this._fetchRaw(action,data,options);traceFriends('rpc_end',{action,source:'friends_core',outcome:'ok',durationMs:performance.now()-start});return result;}
-    catch(error){traceFriends('rpc_end',{action,source:'friends_core',outcome:error.status===429?'backoff':'error',status:error.status,durationMs:performance.now()-start});throw error;}
+    catch(error){traceFriends('rpc_end',{action,source:'friends_core',outcome:error.status===429?'backoff':'error',status:error.status,code:error.message,durationMs:performance.now()-start});throw error;}
   }
   async _req(action, data = {}) {
     if (!this.isReady()) throw new Error('friends_identity_required');
@@ -2312,6 +2325,7 @@ export class FriendsCore {
   async sendPush({ toFriendId, kind = 'GENERIC', text = '', gameId = '' } = {}) {
     return this._req('push_send', { toFriendId: safe(toFriendId), kind: safe(kind || 'GENERIC').slice(0, 40), text: safe(text).slice(0, 300), gameId: safe(gameId) });
   }
+  async resetWaitingGame({confirm=false}={}) { return this._req('game_reset_waiting',{confirm:!!confirm,gameId:'war_hearts'}); }
   async createGameInvite({toFriendId,gameId='war_hearts',requestId}={}) { return this._req('game_invite_create_v2',{toFriendId:safe(toFriendId),gameId:safe(gameId),requestId:safe(requestId)}); }
   async getGameInvite(inviteId) { return this._req('game_invite_get_v2',{inviteId:safe(inviteId)}); }
   async listGameInvites({cursor='',revision=''}={}) { return this._req('game_invite_list_v2',{cursor:safe(cursor),revision:safe(revision)}); }
@@ -2731,6 +2745,7 @@ export const mountFriendsUI = (root, core, { onGameInvite = null, onEnableWebPus
   el.className = 'vf-wrap';
   root.append(el);
   let activeChatApi = null;
+  let activeSocialTab='friends';
   const toast = text => {
     let t = el.querySelector('.vf-toast');
     if (!t) {
@@ -2802,6 +2817,7 @@ export const mountFriendsUI = (root, core, { onGameInvite = null, onEnableWebPus
       const snapshot = await core.getFriendsSnapshot({ force });
       el.innerHTML = renderList(snapshot.items || [], snapshot.presence || {});
       bindList();
+      if(activeSocialTab==='invites')void renderPrivateInvites();else if(activeSocialTab==='blocked')void renderPrivateBlocks();
     } catch (err) {
       el.innerHTML = `<div class="vf-empty"><span>⚠️</span><b>Не удалось загрузить</b><small>${esc(err.message)}</small></div>`;
     }
@@ -2810,13 +2826,17 @@ export const mountFriendsUI = (root, core, { onGameInvite = null, onEnableWebPus
     const box=el.querySelector('[data-private-invites]');if(!box)return;
     box.hidden=false;el.querySelector('[data-friend-list]')?.setAttribute('hidden','');el.querySelector('[data-private-blocks]')?.setAttribute('hidden','');
     box.innerHTML='<div class="vf-empty"><span>⏳</span><b>Загружаем приглашения…</b></div>';
-    try{const res=await core.listGameInvites();const items=res.invites||[];box.innerHTML=items.length?items.map(x=>`<article class="vf-private-invite" data-invite="${esc(x.id)}"><b>${esc(x.role==='sender'?x.toName||'Ваше приглашение':x.fromName||'Друг')}</b><small>${esc(x.gameId)} · ${esc(x.status)}</small><div class="vf-private-invite-actions">${x.role==='recipient'&&['pending','deferred'].includes(x.status)?`<button data-invite-action="accept">Играть</button><button data-invite-action="defer">Через 10 минут</button><button data-invite-action="decline">Отклонить</button>`:''}${x.role==='sender'&&x.status==='accepted'?'<button data-invite-action="start">Начать игру</button>':''}${x.role==='recipient'&&x.status==='ready'?'<button data-invite-action="connect">Подключиться</button>':''}${x.role==='sender'&&['pending','deferred'].includes(x.status)?'<button data-invite-action="remind">Напомнить</button>':''}${x.role==='sender'&&['pending','accepted','deferred'].includes(x.status)?'<button data-invite-action="cancel">Отменить</button>':''}<button data-invite-action="chat">Чат</button><button data-invite-action="block">Заблокировать</button></div></article>`).join(''):'<div class="vf-empty"><span>🎮</span><b>Активных приглашений нет</b></div>';
-    box.querySelectorAll('[data-invite-action]').forEach(button=>button.onclick=async()=>{const item=items.find(v=>v.id===button.closest('[data-invite]')?.dataset.invite);if(!item)return;button.disabled=true;try{const action=button.dataset.inviteAction;if(action==='chat')return void openChat(item.role==='sender'?item.to:item.from);if(action==='connect'){await onPrivateInviteStart?.({invite:item});return;}if(action==='block'){await core.setGameInviteBlock(item.role==='sender'?item.to:item.from,true);}else{const r=await core.respondGameInvite(item.id,action);if(action==='start'&&r.invite)onPrivateInviteStart?.(r);}await renderPrivateInvites();}catch(e){toast(e.message||'Не удалось выполнить действие');}finally{button.disabled=false;}});
+    try{const res=await core.listGameInvites();const items=res.invites||[];box.innerHTML=items.length?items.map(x=>`<article class="vf-private-invite" data-invite="${esc(x.id)}"><b>${esc(x.role==='sender'?x.toName||'Ваше приглашение':x.fromName||'Друг')}</b><small>${esc(x.gameId)} · ${esc(x.status)}</small><div class="vf-private-invite-actions">${x.role==='recipient'&&['pending','deferred'].includes(x.status)?`<button data-invite-action="accept">Играть</button><button data-invite-action="defer">Через 10 минут</button><button data-invite-action="decline">Отклонить</button>`:''}${x.role==='sender'&&x.status==='accepted'?'<button data-invite-action="start">Начать игру</button>':''}${x.role==='recipient'&&x.status==='ready'?'<button data-invite-action="connect">Подключиться</button>':''}${x.role==='sender'&&['pending','deferred'].includes(x.status)?'<button data-invite-action="remind">Напомнить</button>':''}${x.role==='sender'&&['pending','accepted','deferred'].includes(x.status)?'<button data-invite-action="cancel">Отменить</button>':''}${['expired','cancelled','declined'].includes(x.status)?'<button data-invite-action="reset">Убрать старый слот</button>':''}<button data-invite-action="chat">Чат</button><button data-invite-action="block">Заблокировать</button></div></article>`).join(''):'<div class="vf-empty"><span>🎮</span><b>Активных приглашений нет</b></div>';
+    const recovery=document.createElement('button');recovery.type='button';recovery.className='vf-btn vf-sec';recovery.textContent='Закрыть старую комнату ожидания';
+    recovery.onclick=async()=>{if(!await modal.confirm({title:'Закрыть комнату ожидания?',text:'Будет закрыта только незавершённая комната без рейтингового матча. Чат и музыка сохранятся.',confirmText:'Закрыть комнату',dangerous:true}))return;recovery.disabled=true;try{await core.resetWaitingGame({confirm:true});await renderPrivateInvites();}catch(error){toast(error.message==='ranked_settlement_pending'?'Есть рейтинговый матч: завершите его через восстановление игры.':error.message);}finally{recovery.disabled=false;}};
+    box.prepend(recovery);
+    box.querySelectorAll('[data-invite-action]').forEach(button=>button.onclick=async()=>{const item=items.find(v=>v.id===button.closest('[data-invite]')?.dataset.invite);if(!item)return;button.disabled=true;try{const action=button.dataset.inviteAction;if(action==='chat')return void openChat(item.role==='sender'?item.to:item.from);if(action==='reset'){await core.resetWaitingGame({confirm:true});await renderPrivateInvites();return;}if(action==='connect'){await onPrivateInviteStart?.({invite:item});return;}if(action==='block'){await core.setGameInviteBlock(item.role==='sender'?item.to:item.from,true);}else{const r=await core.respondGameInvite(item.id,action);if(action==='start'&&r.invite)onPrivateInviteStart?.(r);}await renderPrivateInvites();}catch(e){toast(e.message||'Не удалось выполнить действие');}finally{button.disabled=false;}});
     }catch(e){box.innerHTML=`<div class="vf-empty"><b>Не удалось загрузить приглашения</b><small>${esc(e.message)}</small></div>`;}
   };
   const renderPrivateBlocks=async()=>{const box=el.querySelector('[data-private-blocks]');if(!box)return;box.hidden=false;el.querySelector('[data-private-invites]')?.setAttribute('hidden','');el.querySelector('[data-friend-list]')?.setAttribute('hidden','');try{const res=await core.listGameInviteBlocks();const list=res.items||[];box.innerHTML=list.length?list.map(x=>`<article class="vf-private-invite"><b>${esc(x.friendId)}</b><button data-unblock="${esc(x.friendId)}">Разблокировать</button></article>`).join(''):'<div class="vf-empty"><span>✓</span><b>Список блокировок пуст</b></div>';box.querySelectorAll('[data-unblock]').forEach(b=>b.onclick=async()=>{await core.setGameInviteBlock(b.dataset.unblock,false);await renderPrivateBlocks();});}catch(e){box.innerHTML=`<div class="vf-empty"><small>${esc(e.message)}</small></div>`;}};
   const bindList = () => {
-    el.querySelectorAll('[data-social-tab]').forEach(tab=>tab.onclick=()=>{el.querySelectorAll('[data-social-tab]').forEach(x=>x.setAttribute('aria-selected',String(x===tab)));if(tab.dataset.socialTab==='invites')void renderPrivateInvites();else if(tab.dataset.socialTab==='blocked')void renderPrivateBlocks();else{el.querySelector('[data-private-invites]')?.setAttribute('hidden','');el.querySelector('[data-private-blocks]')?.setAttribute('hidden','');el.querySelector('[data-friend-list]')?.removeAttribute('hidden');}});
+    el.querySelectorAll('[data-social-tab]').forEach(tab=>tab.onclick=()=>{
+      activeSocialTab=tab.dataset.socialTab;el.querySelectorAll('[data-social-tab]').forEach(x=>{x.setAttribute('aria-selected',String(x===tab));x.classList.toggle('is-active',x===tab);});if(tab.dataset.socialTab==='invites')void renderPrivateInvites();else if(tab.dataset.socialTab==='blocked')void renderPrivateBlocks();else{el.querySelector('[data-private-invites]')?.setAttribute('hidden','');el.querySelector('[data-private-blocks]')?.setAttribute('hidden','');el.querySelector('[data-friend-list]')?.removeAttribute('hidden');}});
     el.querySelector('[data-act="add"]')?.addEventListener('click', openAddModal);
     el.querySelector('[data-act="refresh"]')?.addEventListener('click', async event => {
       const button = event.currentTarget;
@@ -2909,6 +2929,7 @@ export const mountFriendsUI = (root, core, { onGameInvite = null, onEnableWebPus
         try {
           if (typeof onGameInvite !== 'function') throw new Error('Запуск игры недоступен');
           await onGameInvite({ friendId, gameId });
+          ov.vfClose?.();
         } catch (error) { b.disabled = false; toast(error.message); }
       });
     });
