@@ -48,6 +48,7 @@ vi3na1bita-friends/
 ├── friends-core.js
 ├── friends-crypto.js
 ├── friends-ui.js
+├── game-recovery-ui.js
 ├── games-registry.js
 ├── generate-context.js
 ├── index.html
@@ -56,7 +57,7 @@ vi3na1bita-friends/
 ├── styles.css
 └── voice-call-ui.js
 
-Сгенерировано: 2026-12-16 13:05:56 UTC
+Сгенерировано: 2026-12-16 14:00:22 UTC
 
 //=================================================
 // FILE: /.github/workflows/deploy.yml
@@ -2329,12 +2330,12 @@ export class FriendsCore {
     const at=Date.now();
     if (!force && this._gameRecoveryCache?.until>at) return this._gameRecoveryCache.value;
     if (this._gameRecoveryTask) return this._gameRecoveryTask;
-    const task=this._req('game_draft',{gameId:'war_hearts',write:false})
-      .then(value=>{this._gameRecoveryCache={until:Date.now()+15000,value};return value;});
+    const task=this._req('game_draft',{gameId:'war_hearts',write:false,recoveryInfo:true})
+      .then(value=>{this._gameRecoveryCache={until:Date.now()+15000,value};this.onGameRecoveryState?.(value);return value;});
     this._gameRecoveryTask=task;
     try{return await task;}finally{if(this._gameRecoveryTask===task)this._gameRecoveryTask=null;}
   }
-  async resetWaitingGame({confirm=false}={}) { this._gameRecoveryCache=null; return this._req('game_reset_waiting',{confirm:!!confirm,gameId:'war_hearts'}); }
+  async resetWaitingGame({confirm=false,roomId=''}={}) { this._gameRecoveryCache=null; return this._req('game_reset_waiting',{confirm:!!confirm,roomId:safe(roomId),gameId:'war_hearts'}); }
   async createGameInvite({toFriendId,gameId='war_hearts',requestId}={}) { return this._req('game_invite_create_v2',{toFriendId:safe(toFriendId),gameId:safe(gameId),requestId:safe(requestId)}); }
   async getGameInvite(inviteId) { return this._req('game_invite_get_v2',{inviteId:safe(inviteId)}); }
   async listGameInvites({cursor='',revision=''}={}) { return this._req('game_invite_list_v2',{cursor:safe(cursor),revision:safe(revision)}); }
@@ -2659,6 +2660,7 @@ export default FriendsCrypto;
 
 //=================================================
 // FILE: /friends-ui.js
+import { openGameRecovery } from './game-recovery-ui.js?v=session-attention-1';
 // /Friends/friends-ui.js
 // UI поверх FriendsCore: список друзей + добавление (ссылка/код/QR/почта).
 import { getPlayableGames } from './games-registry.js?v=9.6.22';
@@ -2748,7 +2750,7 @@ const renderFriendsGuide = webPushEnabled => `
     </div>
   </section>
 `;
-export const mountFriendsUI = (root, core, { onGameInvite = null, onEnableWebPush = null, getUnread = null, getWebPushEnabled = null, onUnreadClick = null, onChatOpened = null, onVoiceOpened = null, onVoiceStateChange = null, onPrivateInviteStart = null, onPrivateInviteAccept = null } = {}) => {
+export const mountFriendsUI = (root, core, { onGameInvite = null, onEnableWebPush = null, getUnread = null, getWebPushEnabled = null, onUnreadClick = null, onChatOpened = null, onVoiceOpened = null, onVoiceStateChange = null, onPrivateInviteStart = null, onPrivateInviteAccept = null, onRecoveryState = null, onRecoveryResume = null, onRecoveryInvite = null, onRecoveryAction = null, onPrivateInviteTerminal = null } = {}) => {
   if (!root) return null;
   const el = document.createElement('section');
   el.className = 'vf-wrap';
@@ -2836,16 +2838,11 @@ export const mountFriendsUI = (root, core, { onGameInvite = null, onEnableWebPus
     box.hidden=false;el.querySelector('[data-friend-list]')?.setAttribute('hidden','');el.querySelector('[data-private-blocks]')?.setAttribute('hidden','');
     box.innerHTML='<div class="vf-empty"><span>⏳</span><b>Загружаем приглашения…</b></div>';
     try{const res=await core.listGameInvites();const bySender=new Map();for(const x of [...(res.invites||[])].sort((a,b)=>b.createdAt-a.createdAt)){if(['expired','cancelled','declined','completed'].includes(x.status))continue;if(!bySender.has(x.from))bySender.set(x.from,x);}const items=[...bySender.values()];box.innerHTML=items.length?items.map(x=>`<article class="vf-private-invite" data-invite="${esc(x.id)}"><b>${esc(x.role==='sender'?x.toName||'Ваше приглашение':x.fromName||'Друг')}</b><small>Война Сердец · ${esc(({pending:'Ожидаем ответа',deferred:'Отложено',accepted:'Друг согласился',starting:'Создаём комнату',ready:'Можно подключаться'})[x.status]||x.status)}</small><div class="vf-private-invite-actions">${x.role==='recipient'&&['pending','deferred'].includes(x.status)?`<button data-invite-action="accept">Играть</button><button data-invite-action="defer">Через 10 минут</button><button data-invite-action="decline">Отклонить</button>`:''}${x.role==='sender'&&x.status==='accepted'?'<button data-invite-action="start">Начать игру</button>':''}${x.status==='ready'?'<button data-invite-action="connect">Открыть игру</button>':''}${x.role==='sender'&&['pending','deferred'].includes(x.status)?'<button data-invite-action="remind">Напомнить</button>':''}${x.role==='sender'&&['pending','accepted','deferred'].includes(x.status)?'<button data-invite-action="cancel">Отменить</button>':''}${['expired','cancelled','declined'].includes(x.status)?'<button data-invite-action="reset">Убрать старый слот</button>':''}<button data-invite-action="chat">Чат</button><button data-invite-action="block">Заблокировать</button></div></article>`).join(''):'<div class="vf-empty"><span>🎮</span><b>Активных приглашений нет</b></div>';
-    const recovery=document.createElement('button');recovery.type='button';recovery.className='vf-btn vf-sec';recovery.textContent='Закрыть старую комнату ожидания';
-    recovery.style.cssText='display:block;width:100%;box-sizing:border-box;background:rgba(190,55,65,.16);border:1px solid rgba(230,90,100,.35);color:#ffc5ca';
-    recovery.onclick=async()=>{if(!await confirmAction({title:'Закрыть комнату ожидания?',text:'Будет закрыта только незавершённая комната без рейтингового матча. Чат и музыка сохранятся.',confirmText:'Закрыть комнату',dangerous:true}))return;recovery.disabled=true;try{const result=await core.resetWaitingGame({confirm:true});toast(result.cleared?'Комната закрыта':'Активной комнаты ожидания нет');await renderPrivateInvites();}catch(error){toast(error.message==='ranked_settlement_pending'?'Есть рейтинговый матч: завершите его через восстановление игры.':error.message);}finally{recovery.disabled=false;}};
-    // Read once on tab opening; no background recovery polling. Unknown state stays hidden.
-    if (typeof core.getGameRecoveryState === 'function') {
-      void core.getGameRecoveryState().then(active => {
-        if (box.isConnected && !box.hidden && (active?.roomId || active?.draft)) box.prepend(recovery);
-      }).catch(()=>{});
-    }
-    box.querySelectorAll('[data-invite-action]').forEach(button=>button.onclick=async()=>{const item=items.find(v=>v.id===button.closest('[data-invite]')?.dataset.invite);if(!item)return;button.disabled=true;try{const action=button.dataset.inviteAction;if(action==='chat')return void openChat(item.role==='sender'?item.to:item.from);if(action==='reset'){const result=await core.resetWaitingGame({confirm:true});toast(result.cleared?'Комната закрыта':'Активной комнаты ожидания нет');await renderPrivateInvites();return;}if(action==='connect'){await onPrivateInviteStart?.({invite:item});return;}if(action==='block'){await core.setGameInviteBlock(item.role==='sender'?item.to:item.from,true);}else{const r=await core.respondGameInvite(item.id,action);if(action==='accept')onPrivateInviteAccept?.(r.invite||item);if(action==='start'&&r.invite)onPrivateInviteStart?.(r);}await renderPrivateInvites();}catch(e){toast(e.message||'Не удалось выполнить действие');}finally{button.disabled=false;}});
+    const recovery=document.createElement('button');recovery.type='button';recovery.className='vf-btn vf-sec';recovery.textContent='Незавершённая игра';recovery.style.cssText='display:block;width:100%;box-sizing:border-box;margin:0 0 14px;padding:12px;white-space:normal';
+    let recoveryState=null;
+    recovery.onclick=()=>openGameRecovery({core,state:recoveryState,onState:value=>{onRecoveryState?.(value);if(!value?.roomId&&!value?.draft)recovery.remove();},onResume:async value=>{if(!onRecoveryResume)throw Error('game_resume_unavailable');await onRecoveryResume(value);},onInvite:async(id,gameId)=>{if(!onRecoveryInvite)throw Error('game_invite_unavailable');await onRecoveryInvite(id,gameId);},onAction:(a,o)=>onRecoveryAction?.(a,o)});
+    if(typeof core.getGameRecoveryState==='function')void core.getGameRecoveryState().then(value=>{recoveryState=value;onRecoveryState?.(value);if(box.isConnected&&!box.hidden&&(value?.roomId||value?.draft))box.prepend(recovery);}).catch(()=>{});
+    box.querySelectorAll('[data-invite-action]').forEach(button=>button.onclick=async()=>{const item=items.find(v=>v.id===button.closest('[data-invite]')?.dataset.invite);if(!item)return;button.disabled=true;try{const action=button.dataset.inviteAction;if(action==='chat')return void openChat(item.role==='sender'?item.to:item.from);if(action==='reset'){const result=await core.resetWaitingGame({confirm:true});toast(result.cleared?'Комната закрыта':'Активной комнаты ожидания нет');await renderPrivateInvites();return;}if(action==='connect'){await onPrivateInviteStart?.({invite:item});return;}if(action==='block'){await core.setGameInviteBlock(item.role==='sender'?item.to:item.from,true);}else{const r=await core.respondGameInvite(item.id,action);if(['cancel','decline'].includes(action))onPrivateInviteTerminal?.(r.invite||item);if(action==='accept')onPrivateInviteAccept?.(r.invite||item);if(action==='start'&&r.invite)onPrivateInviteStart?.(r);}await renderPrivateInvites();}catch(e){toast(e.message||'Не удалось выполнить действие');}finally{button.disabled=false;}});
     }catch(e){box.innerHTML=`<div class="vf-empty"><b>Не удалось загрузить приглашения</b><small>${esc(e.message)}</small></div>`;}
   };
   const renderPrivateBlocks=async()=>{const box=el.querySelector('[data-private-blocks]');if(!box)return;box.hidden=false;el.querySelector('[data-private-invites]')?.setAttribute('hidden','');el.querySelector('[data-friend-list]')?.setAttribute('hidden','');try{const res=await core.listGameInviteBlocks();const list=res.items||[];box.innerHTML=list.length?list.map(x=>`<article class="vf-private-invite"><b>${esc(x.friendId)}</b><button data-unblock="${esc(x.friendId)}">Разблокировать</button></article>`).join(''):'<div class="vf-empty"><span>✓</span><b>Список блокировок пуст</b></div>';box.querySelectorAll('[data-unblock]').forEach(b=>b.onclick=async()=>{await core.setGameInviteBlock(b.dataset.unblock,false);await renderPrivateBlocks();});}catch(e){box.innerHTML=`<div class="vf-empty"><small>${esc(e.message)}</small></div>`;}};
@@ -3139,6 +3136,43 @@ export const mountFriendsUI = (root, core, { onGameInvite = null, onEnableWebPus
   return { refresh, openChat, openVoiceCall, getActiveChatFriendId: () => activeChatApi?.friendId || '', pushIncomingChat };
 };
 
+
+//=================================================
+// FILE: /game-recovery-ui.js
+const styleId='vf-recovery-style-v1';
+export function openGameRecovery({core,state,onState=()=>{},onResume=async()=>{},onInvite=async()=>{},onAction=()=>{}}){
+ document.getElementById('vf-game-recovery')?.remove();
+ if(!document.getElementById(styleId)){const s=document.createElement('style');s.id=styleId;s.textContent=`#vf-game-recovery{position:fixed;inset:0;z-index:100050;background:#000a;display:grid;place-items:center;padding:16px;box-sizing:border-box}#vf-game-recovery .vgr-card{display:flex;flex-direction:column;gap:14px;width:min(410px,100%);max-height:calc(100dvh - 32px);overflow:auto;padding:20px;box-sizing:border-box;border-radius:18px;background:#17172b;color:#fff;border:1px solid #595176;font:14px/1.5 system-ui}#vf-game-recovery h3,#vf-game-recovery p{margin:0}#vf-game-recovery button{position:static!important;transform:none!important;display:block!important;width:100%;min-height:44px;height:auto!important;padding:10px 14px;white-space:normal;border:1px solid #686083;border-radius:12px;background:#303049;color:#fff;font:600 14px/1.4 system-ui;box-sizing:border-box;margin:0}#vf-game-recovery button:disabled{opacity:.5}#vf-game-recovery [data-details]{padding:12px;border:1px solid #55516b;border-radius:10px;overflow-wrap:anywhere}#vf-game-recovery [hidden]{display:none!important}#vf-game-recovery [role=status]{font-size:13px;color:#e1c6ab}`;document.head.append(s);}
+ const ov=document.createElement('div');ov.id='vf-game-recovery';
+ const card=document.createElement('section');card.className='vgr-card';card.setAttribute('role','dialog');card.setAttribute('aria-modal','true');card.setAttribute('aria-label','Незавершённая игра');
+ const h=document.createElement('h3');h.textContent='Незавершённая игра';const intro=document.createElement('p');intro.textContent='Сначала можно проверить состояние и попробовать вернуться. Новый бой автоматически не создаётся.';
+ const status=document.createElement('p');status.setAttribute('role','status');
+ const info=document.createElement('button');info.type='button';info.textContent='Информация об игре';info.setAttribute('aria-expanded','false');
+ const details=document.createElement('div');details.dataset.details='';details.id='vf-recovery-details';details.hidden=true;info.setAttribute('aria-controls',details.id);
+ const resume=document.createElement('button');resume.type='button';resume.textContent='Попытаться восстановить';
+ const refresh=document.createElement('button');refresh.type='button';refresh.textContent='Обновить сведения';
+ const retry=document.createElement('button');retry.type='button';retry.textContent='Предложить новую игру';
+ const clear=document.createElement('button');clear.type='button';clear.textContent='Закрыть завершённый сеанс';
+ const cancel=document.createElement('button');cancel.type='button';cancel.textContent='Назад';
+ const close=()=>{ov.remove();previous?.focus?.();};const previous=document.activeElement;
+ const statuses={waiting:'Ожидание соперника',closed:'Комната закрыта',missing:'Комната не найдена',active:'Бой идёт',playing:'Бой идёт',ready:'Подключение',settled:'Результат подтверждён',forfeited:'Досрочное завершение',aborted:'Бой прерван',refunded:'Возврат',disputed:'Требуется проверка',not_started:'Рейтинговый матч не начат',unknown:'Нет подтверждённых данных'};
+ const draw=()=>{const r=state?.recovery||{};details.replaceChildren();
+  const fields=[['Игра',r.gameId==='war_hearts'?'Война сердец':r.gameId||'Неизвестна'],['Комната',statuses[r.roomStatus]||'Сеанс сохранён'],['Матч',statuses[r.matchStatus]||'В процессе'],['Расчёт',({paid:'Расчёт завершён сервером',refunded:'Возврат подтверждён',not_required:'Не требовался',pending:'Ожидается',held:'Средства зарезервированы'})[r.economyStatus]||'Нет подтверждённых данных'],['Результат',r.settlementConfirmed?({win:'Победа подтверждена сервером',loss:'Поражение подтверждено сервером'})[r.result]||'Матч завершён':'Ещё не подтверждён'],['Рейтинг',Number.isFinite(r.ratingDelta)?`${r.ratingDelta>0?'+':''}${r.ratingDelta} по итогу сервера`:'Нет подтверждённых данных'],['Награда',r.economyStatus==='refunded'?'Возврат подтверждён сервером.':r.economyStatus==='paid'&&r.settlementConfirmed?'Сервер подтвердил расчёт. Точная сумма личного начисления здесь не проверяется.':'Не подтверждена. Автоматический возврат или повторное начисление не выполняется.'],['Сохранение',r.hasDraft?'Есть сохранённое состояние':'Сохранение боя отсутствует']];
+  for(const [name,value]of fields){const p=document.createElement('p');const b=document.createElement('b');b.textContent=name+': ';p.append(b,document.createTextNode(value));details.append(p);}
+  resume.disabled=!r.canResume||!r.hasDraft;resume.title=resume.disabled?'Для этой комнаты нет доступного сохранения для восстановления':'Откроется сохранённая игра. Нажмите «Продолжить», чтобы восстановить соединение.';
+  clear.disabled=r.canClear!==true;clear.textContent=r.matchId?'Закрыть завершённый сеанс':'Закрыть комнату ожидания';
+  retry.hidden=!r.counterpartId||r.canClear!==true;retry.disabled=false;refresh.disabled=false;
+  if(!r.canClear&&!status.textContent)status.textContent='Сеанс защищён: матч или расчёт ещё не завершён. Принудительное удаление недоступно.';
+ };
+ let busy=false;const run=async(action,fn)=>{if(busy)return;busy=true;for(const b of [resume,retry,clear,refresh])b.disabled=true;onAction(action,'start');try{await fn();onAction(action,'ok');}catch(e){status.textContent=({ranked_settlement_pending:'Расчёт ещё не завершён. Комната сохранена.',room_closed:'Комната уже закрыта. Обновите сведения.',game_reset_room_mismatch:'Сеанс сменился. Откройте его заново.'})[e.message]||'Не удалось выполнить действие. Сеанс сохранён.';onAction(action,'error');}finally{busy=false;if(ov.isConnected)draw();}};
+ info.onclick=()=>{details.hidden=!details.hidden;info.setAttribute('aria-expanded',String(!details.hidden));};
+ refresh.onclick=()=>run('refresh',async()=>{state=await core.getGameRecoveryState({force:true});onState(state);status.textContent='Сведения обновлены.';if(!state?.roomId&&!state?.draft)close();});
+ resume.onclick=()=>run('resume',async()=>{await onResume(state);close();});
+ clear.onclick=()=>run('clear',async()=>{const result=await core.resetWaitingGame({confirm:true,roomId:state.roomId});if(result?.ok===false)throw Error(result.reason);core._gameRecoveryCache=null;const fresh=await core.getGameRecoveryState({force:true});onState(fresh);close();});
+ retry.onclick=()=>run('retry',async()=>{if(!confirm('Закрыть этот завершённый сеанс и предложить другу НОВУЮ игру? Это не пересмотр результата и не возврат награды.'))return;await core.resetWaitingGame({confirm:true,roomId:state.roomId});const r=state.recovery;const fresh=await core.getGameRecoveryState({force:true});onState(fresh);await onInvite(r.counterpartId,r.gameId);close();});
+ cancel.onclick=close;ov.addEventListener('keydown',e=>{if(e.key==='Escape'){e.preventDefault();close();}if(e.key==='Tab'){const all=[...card.querySelectorAll('button')].filter(x=>!x.hidden&&!x.disabled);const i=all.indexOf(document.activeElement);if(e.shiftKey&&i<=0){e.preventDefault();all.at(-1)?.focus();}else if(!e.shiftKey&&i===all.length-1){e.preventDefault();all[0]?.focus();}}});
+ card.append(h,intro,info,details,resume,retry,clear,refresh,status,cancel);ov.append(card);document.body.append(ov);draw();info.focus();return {close};
+}
 
 //=================================================
 // FILE: /games-registry.js
