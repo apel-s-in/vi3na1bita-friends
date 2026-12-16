@@ -57,7 +57,7 @@ vi3na1bita-friends/
 ├── styles.css
 └── voice-call-ui.js
 
-Сгенерировано: 2026-12-16 18:30:26 UTC
+Сгенерировано: 2026-12-16 19:21:00 UTC
 
 //=================================================
 // FILE: /.github/workflows/deploy.yml
@@ -2035,6 +2035,7 @@ export class FriendsCore {
     };
     if (previousFriendId !== this.identity.friendId || previousSession !== this.identity.socialSession) {
       this.invalidateFriendsSnapshot('identity_changed');
+      this._gameRecoveryCache = null; this._gameRecoveryTask = null;
     }
     this.crypto.setIdentity(this.identity);
     return this.identity;
@@ -2054,7 +2055,7 @@ export class FriendsCore {
     let result;
     try {
       ({ response, result } = await meteredJsonFetch(this.signalingUrl, {
-        action,
+        action, initiator: 'friends_core',
         init: {
           method: 'POST',
           headers: {
@@ -2070,7 +2071,7 @@ export class FriendsCore {
     }
     registerServerBackoff(response);
     if (!response.ok || result.ok === false) {
-      const error = new Error(`${action}: ${result.error || result.reason || `http_${response.status}`}`);
+      const error = new Error(`${action}: ${result.errorCode || result.error || result.reason || result.code || `http_${response.status}`}`);
       error.status = response.status;
       error.action = action;
       this.onError(error);
@@ -2087,7 +2088,17 @@ export class FriendsCore {
   async _req(action, data = {}) {
     if (!this.isReady()) throw new Error('friends_identity_required');
     const background = ['friends_snapshot', 'presence_heartbeat', 'push_poll'].includes(action);
-    if (!background) return this._fetch(action, data, { signed: true });
+    const coalescedRead = ['chat_poll','game_invite_list_v2','game_invite_get_v2','game_draft'].includes(action) && data.write !== true;
+    if (!background && !coalescedRead) return this._fetch(action, data, { signed: true });
+    if (coalescedRead) {
+      const key = `${action}:${JSON.stringify(data)}`;
+      const prior = this._backgroundRequests.get(key);
+      if (prior?.identity === this.identity) { recordSuppressedCloudAttempt({action,reason:'single_flight_join'}); return prior.task; }
+      const identity = this.identity;
+      const task = this._fetch(action,data,{signed:true});
+      const entry = {identity,task}; this._backgroundRequests.set(key,entry);
+      try { return await task; } finally { if(this._backgroundRequests.get(key)===entry)this._backgroundRequests.delete(key); }
+    }
     // Coalesce identical pending background reads; different reads run sequentially.
     if (this._backgroundRequests.has(action)) {
       traceFriends('rpc_coalesced',{action,source:'friends_core',outcome:'joined'});
@@ -2330,8 +2341,9 @@ export class FriendsCore {
     const at=Date.now();
     if (!force && this._gameRecoveryCache?.until>at) return this._gameRecoveryCache.value;
     if (this._gameRecoveryTask) return this._gameRecoveryTask;
+    const identity = this.identity;
     const task=this._req('game_draft',{gameId:'war_hearts',write:false,recoveryInfo:true})
-      .then(value=>{this._gameRecoveryCache={until:Date.now()+15000,value};this.onGameRecoveryState?.(value);return value;});
+      .then(value=>{if(this.identity!==identity)throw new Error('friends_identity_changed');this._gameRecoveryCache={until:Date.now()+15000,value};this.onGameRecoveryState?.(value);return value;});
     this._gameRecoveryTask=task;
     try{return await task;}finally{if(this._gameRecoveryTask===task)this._gameRecoveryTask=null;}
   }
@@ -2660,7 +2672,7 @@ export default FriendsCrypto;
 
 //=================================================
 // FILE: /friends-ui.js
-import { openGameRecovery } from './game-recovery-ui.js?v=session-attention-1';
+import { openGameRecovery } from './game-recovery-ui.js?v=session-27';
 // /Friends/friends-ui.js
 // UI поверх FriendsCore: список друзей + добавление (ссылка/код/QR/почта).
 import { getPlayableGames } from './games-registry.js?v=9.6.26';
@@ -2842,7 +2854,7 @@ export const mountFriendsUI = (root, core, { onGameInvite = null, onEnableWebPus
     let recoveryState=null;
     recovery.onclick=()=>openGameRecovery({core,state:recoveryState,onState:value=>{onRecoveryState?.(value);if(!value?.roomId&&!value?.draft)recovery.remove();},onResume:async value=>{if(!onRecoveryResume)throw Error('game_resume_unavailable');await onRecoveryResume(value);},onInvite:async(id,gameId)=>{if(!onRecoveryInvite)throw Error('game_invite_unavailable');await onRecoveryInvite(id,gameId);},onAction:(a,o)=>onRecoveryAction?.(a,o)});
     if(typeof core.getGameRecoveryState==='function')void core.getGameRecoveryState().then(value=>{recoveryState=value;onRecoveryState?.(value);if(box.isConnected&&!box.hidden&&(value?.roomId||value?.draft))box.prepend(recovery);}).catch(()=>{});
-    box.querySelectorAll('[data-invite-action]').forEach(button=>button.onclick=async()=>{const item=items.find(v=>v.id===button.closest('[data-invite]')?.dataset.invite);if(!item)return;button.disabled=true;try{const action=button.dataset.inviteAction;if(action==='chat')return void openChat(item.role==='sender'?item.to:item.from);if(action==='reset'){const result=await core.resetWaitingGame({confirm:true});toast(result.cleared?'Комната закрыта':'Активной комнаты ожидания нет');await renderPrivateInvites();return;}if(action==='connect'){await onPrivateInviteStart?.({invite:item});return;}if(action==='block'){await core.setGameInviteBlock(item.role==='sender'?item.to:item.from,true);}else{const r=await core.respondGameInvite(item.id,action);if(['cancel','decline'].includes(action))onPrivateInviteTerminal?.(r.invite||item);if(action==='accept')onPrivateInviteAccept?.(r.invite||item);if(action==='start'&&r.invite)onPrivateInviteStart?.(r);}await renderPrivateInvites();}catch(e){toast(e.message||'Не удалось выполнить действие');}finally{button.disabled=false;}});
+    box.querySelectorAll('[data-invite-action]').forEach(button=>button.onclick=async()=>{const item=items.find(v=>v.id===button.closest('[data-invite]')?.dataset.invite);if(!item)return;button.disabled=true;try{const action=button.dataset.inviteAction;if(action==='chat')return void openChat(item.role==='sender'?item.to:item.from);if(action==='reset'){if(!item.roomId)throw new Error('game_reset_room_required');const result=await core.resetWaitingGame({confirm:true,roomId:item.roomId||''});toast(result.cleared?'Комната закрыта':'Активной комнаты ожидания нет');await renderPrivateInvites();return;}if(action==='connect'){await onPrivateInviteStart?.({invite:item});return;}if(action==='block'){await core.setGameInviteBlock(item.role==='sender'?item.to:item.from,true);}else{const r=await core.respondGameInvite(item.id,action);if(['cancel','decline'].includes(action))onPrivateInviteTerminal?.(r.invite||item);if(action==='accept')onPrivateInviteAccept?.(r.invite||item);if(action==='start'&&r.invite)onPrivateInviteStart?.(r);}await renderPrivateInvites();}catch(e){toast(e.message||'Не удалось выполнить действие');}finally{button.disabled=false;}});
     }catch(e){box.innerHTML=`<div class="vf-empty"><b>Не удалось загрузить приглашения</b><small>${esc(e.message)}</small></div>`;}
   };
   const renderPrivateBlocks=async()=>{const box=el.querySelector('[data-private-blocks]');if(!box)return;box.hidden=false;el.querySelector('[data-private-invites]')?.setAttribute('hidden','');el.querySelector('[data-friend-list]')?.setAttribute('hidden','');try{const res=await core.listGameInviteBlocks();const list=res.items||[];box.innerHTML=list.length?list.map(x=>`<article class="vf-private-invite"><b>${esc(x.friendId)}</b><button data-unblock="${esc(x.friendId)}">Разблокировать</button></article>`).join(''):'<div class="vf-empty"><span>✓</span><b>Список блокировок пуст</b></div>';box.querySelectorAll('[data-unblock]').forEach(b=>b.onclick=async()=>{await core.setGameInviteBlock(b.dataset.unblock,false);await renderPrivateBlocks();});}catch(e){box.innerHTML=`<div class="vf-empty"><small>${esc(e.message)}</small></div>`;}};
@@ -3160,15 +3172,15 @@ export function openGameRecovery({core,state,onState=()=>{},onResume=async()=>{}
   const fields=[['Игра',r.gameId==='war_hearts'?'Война сердец':r.gameId||'Неизвестна'],['Комната',statuses[r.roomStatus]||'Сеанс сохранён'],['Матч',statuses[r.matchStatus]||'В процессе'],['Расчёт',({paid:'Расчёт завершён сервером',refunded:'Возврат подтверждён',not_required:'Не требовался',pending:'Ожидается',held:'Средства зарезервированы'})[r.economyStatus]||'Нет подтверждённых данных'],['Результат',r.settlementConfirmed?({win:'Победа подтверждена сервером',loss:'Поражение подтверждено сервером'})[r.result]||'Матч завершён':'Ещё не подтверждён'],['Рейтинг',Number.isFinite(r.ratingDelta)?`${r.ratingDelta>0?'+':''}${r.ratingDelta} по итогу сервера`:'Нет подтверждённых данных'],['Награда',r.economyStatus==='refunded'?'Возврат подтверждён сервером.':r.economyStatus==='paid'&&r.settlementConfirmed?'Сервер подтвердил расчёт. Точная сумма личного начисления здесь не проверяется.':'Не подтверждена. Автоматический возврат или повторное начисление не выполняется.'],['Сохранение',r.hasDraft?'Есть сохранённое состояние':'Сохранение боя отсутствует']];
   for(const [name,value]of fields){const p=document.createElement('p');const b=document.createElement('b');b.textContent=name+': ';p.append(b,document.createTextNode(value));details.append(p);}
   resume.disabled=!r.canResume||!r.hasDraft;resume.title=resume.disabled?'Для этой комнаты нет доступного сохранения для восстановления':'Откроется сохранённая игра. Нажмите «Продолжить», чтобы восстановить соединение.';
-  clear.disabled=r.canClear!==true;clear.textContent=r.matchId?'Закрыть завершённый сеанс':'Закрыть комнату ожидания';
+  clear.disabled=!(r.canClear===true||r.canCancelPreparation===true);clear.textContent=r.canCancelPreparation?'Отменить подготовку и вернуть ставку':r.matchId?'Закрыть завершённый сеанс':'Закрыть комнату ожидания';
   retry.hidden=!r.counterpartId||r.canClear!==true;retry.disabled=false;refresh.disabled=false;
-  if(!r.canClear&&!status.textContent)status.textContent='Сеанс защищён: матч или расчёт ещё не завершён. Принудительное удаление недоступно.';
+  if(!r.canClear&&!r.canCancelPreparation&&!status.textContent)status.textContent='Сеанс защищён: матч или расчёт ещё не завершён. Принудительное удаление недоступно.';
  };
  let busy=false;const run=async(action,fn)=>{if(busy)return;busy=true;for(const b of [resume,retry,clear,refresh])b.disabled=true;onAction(action,'start');try{await fn();onAction(action,'ok');}catch(e){status.textContent=({ranked_settlement_pending:'Расчёт ещё не завершён. Комната сохранена.',room_closed:'Комната уже закрыта. Обновите сведения.',game_reset_room_mismatch:'Сеанс сменился. Откройте его заново.'})[e.message]||'Не удалось выполнить действие. Сеанс сохранён.';onAction(action,'error');}finally{busy=false;if(ov.isConnected)draw();}};
  info.onclick=()=>{details.hidden=!details.hidden;info.setAttribute('aria-expanded',String(!details.hidden));};
  refresh.onclick=()=>run('refresh',async()=>{state=await core.getGameRecoveryState({force:true});onState(state);status.textContent='Сведения обновлены.';if(!state?.roomId&&!state?.draft)close();});
  resume.onclick=()=>run('resume',async()=>{await onResume(state);close();});
- clear.onclick=()=>run('clear',async()=>{const result=await core.resetWaitingGame({confirm:true,roomId:state.roomId});if(result?.ok===false)throw Error(result.reason);core._gameRecoveryCache=null;const fresh=await core.getGameRecoveryState({force:true});onState(fresh);close();});
+ clear.onclick=()=>run('clear',async()=>{if(state.recovery?.canCancelPreparation&&!confirm('Отменить подготовку? Сервер завершит её и обработает возврат ставки обоим игрокам.'))return;const result=await core.resetWaitingGame({confirm:true,roomId:state.roomId});if(result?.ok===false)throw Error(result.reason);core._gameRecoveryCache=null;const fresh=await core.getGameRecoveryState({force:true});onState(fresh);close();});
  retry.onclick=()=>run('retry',async()=>{if(!confirm('Закрыть этот завершённый сеанс и предложить другу НОВУЮ игру? Это не пересмотр результата и не возврат награды.'))return;await core.resetWaitingGame({confirm:true,roomId:state.roomId});const r=state.recovery;const fresh=await core.getGameRecoveryState({force:true});onState(fresh);await onInvite(r.counterpartId,r.gameId);close();});
  cancel.onclick=close;ov.addEventListener('keydown',e=>{if(e.key==='Escape'){e.preventDefault();close();}if(e.key==='Tab'){const all=[...card.querySelectorAll('button')].filter(x=>!x.hidden&&!x.disabled);const i=all.indexOf(document.activeElement);if(e.shiftKey&&i<=0){e.preventDefault();all.at(-1)?.focus();}else if(!e.shiftKey&&i===all.length-1){e.preventDefault();all[0]?.focus();}}});
  card.append(h,intro,info,details,resume,retry,clear,refresh,status,cancel);ov.append(card);document.body.append(ov);draw();info.focus();return {close};
