@@ -61,6 +61,7 @@ export class FriendsCore {
     };
     if (previousFriendId !== this.identity.friendId || previousSession !== this.identity.socialSession) {
       this.invalidateFriendsSnapshot('identity_changed');
+      this._gameRecoveryCache = null; this._gameRecoveryTask = null;
     }
     this.crypto.setIdentity(this.identity);
     return this.identity;
@@ -80,7 +81,7 @@ export class FriendsCore {
     let result;
     try {
       ({ response, result } = await meteredJsonFetch(this.signalingUrl, {
-        action,
+        action, initiator: 'friends_core',
         init: {
           method: 'POST',
           headers: {
@@ -96,7 +97,7 @@ export class FriendsCore {
     }
     registerServerBackoff(response);
     if (!response.ok || result.ok === false) {
-      const error = new Error(`${action}: ${result.error || result.reason || `http_${response.status}`}`);
+      const error = new Error(`${action}: ${result.errorCode || result.error || result.reason || result.code || `http_${response.status}`}`);
       error.status = response.status;
       error.action = action;
       this.onError(error);
@@ -113,7 +114,17 @@ export class FriendsCore {
   async _req(action, data = {}) {
     if (!this.isReady()) throw new Error('friends_identity_required');
     const background = ['friends_snapshot', 'presence_heartbeat', 'push_poll'].includes(action);
-    if (!background) return this._fetch(action, data, { signed: true });
+    const coalescedRead = ['chat_poll','game_invite_list_v2','game_invite_get_v2','game_draft'].includes(action) && data.write !== true;
+    if (!background && !coalescedRead) return this._fetch(action, data, { signed: true });
+    if (coalescedRead) {
+      const key = `${action}:${JSON.stringify(data)}`;
+      const prior = this._backgroundRequests.get(key);
+      if (prior?.identity === this.identity) { recordSuppressedCloudAttempt({action,reason:'single_flight_join'}); return prior.task; }
+      const identity = this.identity;
+      const task = this._fetch(action,data,{signed:true});
+      const entry = {identity,task}; this._backgroundRequests.set(key,entry);
+      try { return await task; } finally { if(this._backgroundRequests.get(key)===entry)this._backgroundRequests.delete(key); }
+    }
     // Coalesce identical pending background reads; different reads run sequentially.
     if (this._backgroundRequests.has(action)) {
       traceFriends('rpc_coalesced',{action,source:'friends_core',outcome:'joined'});
@@ -356,8 +367,9 @@ export class FriendsCore {
     const at=Date.now();
     if (!force && this._gameRecoveryCache?.until>at) return this._gameRecoveryCache.value;
     if (this._gameRecoveryTask) return this._gameRecoveryTask;
+    const identity = this.identity;
     const task=this._req('game_draft',{gameId:'war_hearts',write:false,recoveryInfo:true})
-      .then(value=>{this._gameRecoveryCache={until:Date.now()+15000,value};this.onGameRecoveryState?.(value);return value;});
+      .then(value=>{if(this.identity!==identity)throw new Error('friends_identity_changed');this._gameRecoveryCache={until:Date.now()+15000,value};this.onGameRecoveryState?.(value);return value;});
     this._gameRecoveryTask=task;
     try{return await task;}finally{if(this._gameRecoveryTask===task)this._gameRecoveryTask=null;}
   }
