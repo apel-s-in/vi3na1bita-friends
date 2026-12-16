@@ -356,12 +356,12 @@ export class FriendsCore {
     const at=Date.now();
     if (!force && this._gameRecoveryCache?.until>at) return this._gameRecoveryCache.value;
     if (this._gameRecoveryTask) return this._gameRecoveryTask;
-    const task=this._req('game_draft',{gameId:'war_hearts',write:false})
-      .then(value=>{this._gameRecoveryCache={until:Date.now()+15000,value};return value;});
+    const task=this._req('game_draft',{gameId:'war_hearts',write:false,recoveryInfo:true})
+      .then(value=>{this._gameRecoveryCache={until:Date.now()+15000,value};this.onGameRecoveryState?.(value);return value;});
     this._gameRecoveryTask=task;
     try{return await task;}finally{if(this._gameRecoveryTask===task)this._gameRecoveryTask=null;}
   }
-  async resetWaitingGame({confirm=false}={}) { this._gameRecoveryCache=null; return this._req('game_reset_waiting',{confirm:!!confirm,gameId:'war_hearts'}); }
+  async resetWaitingGame({confirm=false,roomId=''}={}) { this._gameRecoveryCache=null; return this._req('game_reset_waiting',{confirm:!!confirm,roomId:safe(roomId),gameId:'war_hearts'}); }
   async createGameInvite({toFriendId,gameId='war_hearts',requestId}={}) { return this._req('game_invite_create_v2',{toFriendId:safe(toFriendId),gameId:safe(gameId),requestId:safe(requestId)}); }
   async getGameInvite(inviteId) { return this._req('game_invite_get_v2',{inviteId:safe(inviteId)}); }
   async listGameInvites({cursor='',revision=''}={}) { return this._req('game_invite_list_v2',{cursor:safe(cursor),revision:safe(revision)}); }
