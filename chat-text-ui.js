@@ -1,6 +1,6 @@
 // /Friends/chat-text-ui.js
 // Текстовый чат: UI, optimistic-send, reply/quote, reactions, retry, adaptive polling.
-import { openCryptoDevicesUi } from './crypto-devices-ui.js?v=9.6.32';
+import { openCryptoDevicesUi } from './crypto-devices-ui.js?v=9.6.33';
 import { ChatPeerTransport } from './chat-peer-transport.js?v=chat-v2';
 const esc = v => String(v || '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' })[c]);
 const fmtChatTime = ts => {
