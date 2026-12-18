@@ -58,7 +58,7 @@ vi3na1bita-friends/
 ├── styles.css
 └── voice-call-ui.js
 
-Сгенерировано: 2026-12-18 21:19:40 UTC
+Сгенерировано: 2026-12-18 21:44:33 UTC
 
 //=================================================
 // FILE: /.github/workflows/deploy.yml
@@ -1151,6 +1151,10 @@ export const openTextChatModal = ({ friendId, name = 'Друг', core, openModal
   let idleTicks = 0;
   let replyTo = null;
   let sendBusy = false;
+  const readReceiptQueue = new Set();
+  const readReceiptSent = new Set();
+  let readReceiptTimer = 0;
+  const queueReadReceipts = ids => { for (const id of ids) if (id && !readReceiptSent.has(id)) readReceiptQueue.add(id); clearTimeout(readReceiptTimer); if (readReceiptQueue.size) readReceiptTimer=setTimeout(async()=>{ const batch=[...readReceiptQueue].slice(0,100); batch.forEach(id=>readReceiptQueue.delete(id)); try { await core.markChatRead?.({friendId,msgIds:batch}); batch.forEach(id=>readReceiptSent.add(id)); } catch { batch.forEach(id=>readReceiptQueue.add(id)); } },1800); };
   let cleanupObserver = null;
   const seen = new Set();
   const rowsByMsgId = new Map();
@@ -1408,12 +1412,15 @@ export const openTextChatModal = ({ friendId, name = 'Друг', core, openModal
     if (loadBusy || document.hidden) return false;
     loadBusy = true;
     try {
-      const items = await core.getChatMessages({ friendId, after: lastAt, cursor });
+      const items = await core.getChatMessages({ friendId, after: lastAt });
       loadFails = 0;
+      const readIds=[];
       items.forEach(msg => {
         lastAt = Math.max(lastAt, Number(msg.createdAt || 0), Number(msg.updatedAt || 0));
         append(msg);
+        if (msg.fromFriendId === friendId && msg.msgId && !msg.readAt) readIds.push(msg.msgId);
       });
+      queueReadReceipts(readIds);
       return items.length ? 'has-new' : true;
     } catch (err) {
       loadFails = Math.min(loadFails + 1, 8);
@@ -1426,8 +1433,7 @@ export const openTextChatModal = ({ friendId, name = 'Друг', core, openModal
   const scheduleLoad = () => {
     clearTimeout(timer);
     if (peerTransport?.dc?.readyState === 'open' || document.hidden) return;
-    const base = idleTicks > 4 ? 120000 : 45000;
-    const delay = Math.min(300000, base * (2 ** Math.min(loadFails, 3)));
+    const delay = Math.min(60000, idleTicks === 0 ? 15000 : idleTicks === 1 ? 30000 : 60000) * (loadFails ? Math.min(4,2 ** Math.min(loadFails,2)) : 1);
     timer = setTimeout(async () => {
       const got = await load();
       idleTicks = got === 'has-new' ? 0 : idleTicks + 1;
@@ -1439,6 +1445,7 @@ export const openTextChatModal = ({ friendId, name = 'Друг', core, openModal
     const localId = `local-${Date.now()}-${Math.random().toString(16).slice(2)}`;
     const localMsg = { msgId: localId, clientMsgId: localId, fromFriendId: core.identity?.friendId, text, replyToMsgId: sentReply?.msgId || '', replyText: sentReply?.text || '', createdAt: Date.now(), deliveredAt: 0, readAt: 0, localStatus: 'sending', cryptoVersion: 2, encrypted: true };
     append(localMsg);
+    idleTicks=0; scheduleLoad();
     replyTo = null;
     renderReply();
     try {
@@ -1449,10 +1456,10 @@ export const openTextChatModal = ({ friendId, name = 'Друг', core, openModal
         const res = { ok: true, msgId: localId, clientMsgId: localId, createdAt: envelope.createdAt, queued: true };
         const createdAt = res.createdAt || Date.now();
         lastAt = Math.max(lastAt, Number(createdAt));
-        updateMessage({ ...localMsg, msgId: res.msgId, createdAt, cryptoVersion: 2, encrypted: true, localStatus: peerTransport?.dc?.readyState === 'open' ? 'sent_direct' : 'queued' });
+        updateMessage({ ...localMsg, msgId: res.msgId, createdAt, cryptoVersion: 2, encrypted: true, localStatus: 'local_queued' });
         void core.flushChatOutbox?.().then(results => {
           const result=results.find(item=>item.clientMsgId===localId);
-          if(result?.ok) updateMessage({...localMsg,msgId:result.msgId||localId,createdAt:result.createdAt||createdAt,cryptoVersion:2,encrypted:true,localStatus:''});
+          if(result?.ok) updateMessage({...localMsg,msgId:result.msgId||localId,createdAt:result.createdAt||createdAt,cryptoVersion:2,encrypted:true,localStatus:'server_synced'});
         }).catch(()=>null);
         return;
       }
@@ -1558,10 +1565,9 @@ export const openTextChatModal = ({ friendId, name = 'Друг', core, openModal
   };
   const close = () => {
     clearTimeout(timer);
+    clearTimeout(readReceiptTimer);
     cleanupObserver?.disconnect?.();
     void peerTransport?.close();
-    window.removeEventListener('online', onChatOnline);
-    document.removeEventListener('visibilitychange', onChatVisible);
     onActiveChatChange(null);
     ov.vfClose?.();
   };
@@ -1650,29 +1656,23 @@ export const openTextChatModal = ({ friendId, name = 'Друг', core, openModal
       clearTimeout(timer);
       cleanupObserver?.disconnect?.();
       void peerTransport?.close();
-      window.removeEventListener('online', onChatOnline);
-      document.removeEventListener('visibilitychange', onChatVisible);
+      document.removeEventListener('visibilitychange',onChatVisibility);
+      input?.removeEventListener('input',onChatActivity);
       onActiveChatChange(null);
     }
   });
   cleanupObserver.observe(document.body, { childList: true, subtree: true });
-  const onChatOnline = () => { if (navigator.onLine) void core.flushChatOutbox?.().catch(()=>null); };
-  const onChatVisible = () => { if (!document.hidden) { void core.flushChatOutbox?.().catch(()=>null); void load(); } };
-  window.addEventListener('online', onChatOnline);
-  document.addEventListener('visibilitychange', onChatVisible);
+  const onChatVisibility=()=>{if(!document.hidden){idleTicks=0;void load().then(()=>scheduleLoad());}};
+  const onChatActivity=()=>{idleTicks=0;scheduleLoad();};
+  document.addEventListener('visibilitychange',onChatVisibility);
+  input?.addEventListener('input',onChatActivity);
   onActiveChatChange({ friendId, pushIncomingMessage, scrollToMessage, receiveEnvelope: envelope => {
     if (!envelope || envelope.senderId !== friendId || envelope.friendId !== core.identity?.friendId) return false;
     void core.decryptChatEnvelope(envelope).then(msg => { if (!msg) return; append(msg); lastAt=Math.max(lastAt,Number(msg.createdAt||0)); }).catch(()=>load());
     return true;
   } });
-  if (transportFactory) {
-    peerTransport = new ChatPeerTransport({ core, friendId, onState: state => { if (state === 'open') { clearTimeout(timer); void load(); } else scheduleLoad(); }, onEnvelope: envelope => {
-      if (envelope?.senderId !== friendId || envelope?.friendId !== core.identity?.friendId) return;
-      void core.decryptChatEnvelope(envelope).then(msg => { if (!msg) return; append(msg); lastAt=Math.max(lastAt,Number(msg.createdAt||0)); }).catch(()=>load());
-    } });
-    void core.flushChatOutbox?.().catch(()=>null);
-    void peerTransport.start().then(()=>peerTransport.connect()).catch(()=>scheduleLoad());
-  }
+  // P2P is intentionally disabled during the revision-head measurement stage.
+  peerTransport = null;
   load();
   scheduleLoad();
   setTimeout(() => {
@@ -2099,6 +2099,8 @@ export class FriendsCore {
     this.onError = () => {};
     this._backgroundQueue = Promise.resolve();
     this._backgroundRequests = new Map();
+    this._chatRevisions = new Map();
+    this._inboxRevision = '';
     this.chatE2eeV2 = CHAT_E2EE_V2;
     this.crypto = new FriendsCrypto({ request: (action, data) => this._req(action, data) });
   }
@@ -2344,10 +2346,13 @@ export class FriendsCore {
     const cryptoPack = await this.crypto.encryptPayload({ friendId, kind: 'tombstone', subjectMsgId: msgId, payload: { type: 'tombstone', deletedAt } });
     return this._req('chat_delete_v2', { friendId: safe(friendId), msgId: safe(msgId), expectedRevision: Number(message?.revision || 1), deletedAt, crypto: cryptoPack });
   }
-  async getChatMessages({ friendId, after = 0, cursor = '' } = {}) {
-    const result = await this._req('chat_poll', { friendId: safe(friendId), after: Number(after || 0) });
-    const items = await this.crypto.decryptMessages(Array.isArray(result.items) ? result.items : []);
-    return items;
+  async getChatMessages({ friendId, after = 0, forceFull = false } = {}) {
+    const id=safe(friendId), known=this._chatRevisions.get(id)||{};
+    const full=forceFull||(Date.now()-Number(known.fullAt||0)>=300000);
+    const result=await this._req('chat_poll',{friendId:id,after:Number(after||0),knownMsgRev:full?'':safe(known.msgRev),knownRcptRev:full?'':safe(known.rcptRev),knownPrefRev:full?'':safe(known.prefRev),forceFull:full});
+    if(result?.notModified)return [];
+    if(result?.msgRev||result?.rcptRev||result?.prefRev)this._chatRevisions.set(id,{msgRev:safe(result.msgRev),rcptRev:safe(result.rcptRev),prefRev:safe(result.prefRev),fullAt:full?Date.now():Number(known.fullAt||0)});
+    return this.crypto.decryptMessages(Array.isArray(result.items)?result.items:[]);
   }
   async getChatMessage({ friendId, msgId } = {}) {
     const result = await this._req('chat_message_get', { friendId: safe(friendId), msgId: safe(msgId) });
@@ -2400,11 +2405,11 @@ export class FriendsCore {
   async purgeChatForBoth(friendId) {
     return this._req('chat_purge_both', { friendId: safe(friendId) });
   }
-  async markChatDelivered({ friendId, msgId = '' } = {}) {
-    return this._req('chat_delivery', { friendId: safe(friendId), msgId: safe(msgId) });
+  async markChatDelivered({ friendId, msgId = '', msgIds = [] } = {}) {
+    return this._req('chat_delivery', { friendId:safe(friendId), ...(msgIds.length?{msgIds:[...new Set(msgIds.map(safe).filter(Boolean))].slice(0,100)}:{msgId:safe(msgId)}) });
   }
-  async markChatRead({ friendId, msgId = '' } = {}) {
-    return this._req('chat_read', { friendId: safe(friendId), msgId: safe(msgId) });
+  async markChatRead({ friendId, msgId = '', msgIds = [] } = {}) {
+    return this._req('chat_read', { friendId:safe(friendId), ...(msgIds.length?{msgIds:[...new Set(msgIds.map(safe).filter(Boolean))].slice(0,100)}:{msgId:safe(msgId)}) });
   }
   async getRtcConfig() {
     return this._req('rtc_config', {});
@@ -2470,15 +2475,16 @@ export class FriendsCore {
   async resetWaitingGame({confirm=false,roomId=''}={}) { this._gameRecoveryCache=null; return this._req('game_reset_waiting',{confirm:!!confirm,roomId:safe(roomId),gameId:'war_hearts'}); }
   async createGameInvite({toFriendId,gameId='war_hearts',requestId}={}) { return this._req('game_invite_create_v2',{toFriendId:safe(toFriendId),gameId:safe(gameId),requestId:safe(requestId)}); }
   async getGameInvite(inviteId) { return this._req('game_invite_get_v2',{inviteId:safe(inviteId)}); }
-  async listGameInvites({cursor='',revision=''}={}) { return this._req('game_invite_list_v2',{cursor:safe(cursor),revision:safe(revision)}); }
+  async listGameInvites({cursor='',revision=''}={}) { const result=await this._req('game_invite_list_v2',{cursor:safe(cursor),revision:safe(revision)}); return result; }
   async respondGameInvite(inviteId,response) { return this._req('game_invite_respond_v2',{inviteId:safe(inviteId),response:safe(response)}); }
   async connectGameInvite(inviteId,instanceId) { return this._req('game_invite_connect_v2',{inviteId:safe(inviteId),instanceId:safe(instanceId)}); }
   async listGameInviteBlocks({cursor=''}={}) { return this._req('game_invite_blocks_v2',{cursor:safe(cursor)}); }
   async setGameInviteBlock(friendId,blocked=true) { return this._req('game_invite_block_v2',{friendId:safe(friendId),blocked:!!blocked}); }
   async getPushes() {
     const device = await this.crypto.ensureDevice();
-    const res = await this._req('push_poll', { deviceId: device.deviceId });
-    return Array.isArray(res.items) ? res.items : [];
+    const res = await this._req('push_poll', { deviceId: device.deviceId, knownRev: this._inboxRevision });
+    if (res?.rev) this._inboxRevision=safe(res.rev);
+    return res?.notModified ? [] : (Array.isArray(res.items) ? res.items : []);
   }
   async ackPushes(pushIds = []) {
     const ids = [...new Set((Array.isArray(pushIds) ? pushIds : [pushIds]).map(safe).filter(Boolean))].slice(0, 100);
