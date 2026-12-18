@@ -25,6 +25,10 @@ export const openTextChatModal = ({ friendId, name = 'Друг', core, openModal
   let idleTicks = 0;
   let replyTo = null;
   let sendBusy = false;
+  const readReceiptQueue = new Set();
+  const readReceiptSent = new Set();
+  let readReceiptTimer = 0;
+  const queueReadReceipts = ids => { for (const id of ids) if (id && !readReceiptSent.has(id)) readReceiptQueue.add(id); clearTimeout(readReceiptTimer); if (readReceiptQueue.size) readReceiptTimer=setTimeout(async()=>{ const batch=[...readReceiptQueue].slice(0,100); batch.forEach(id=>readReceiptQueue.delete(id)); try { await core.markChatRead?.({friendId,msgIds:batch}); batch.forEach(id=>readReceiptSent.add(id)); } catch { batch.forEach(id=>readReceiptQueue.add(id)); } },1800); };
   let cleanupObserver = null;
   const seen = new Set();
   const rowsByMsgId = new Map();
@@ -282,12 +286,15 @@ export const openTextChatModal = ({ friendId, name = 'Друг', core, openModal
     if (loadBusy || document.hidden) return false;
     loadBusy = true;
     try {
-      const items = await core.getChatMessages({ friendId, after: lastAt, cursor });
+      const items = await core.getChatMessages({ friendId, after: lastAt });
       loadFails = 0;
+      const readIds=[];
       items.forEach(msg => {
         lastAt = Math.max(lastAt, Number(msg.createdAt || 0), Number(msg.updatedAt || 0));
         append(msg);
+        if (msg.fromFriendId === friendId && msg.msgId && !msg.readAt) readIds.push(msg.msgId);
       });
+      queueReadReceipts(readIds);
       return items.length ? 'has-new' : true;
     } catch (err) {
       loadFails = Math.min(loadFails + 1, 8);
@@ -300,8 +307,7 @@ export const openTextChatModal = ({ friendId, name = 'Друг', core, openModal
   const scheduleLoad = () => {
     clearTimeout(timer);
     if (peerTransport?.dc?.readyState === 'open' || document.hidden) return;
-    const base = idleTicks > 4 ? 120000 : 45000;
-    const delay = Math.min(300000, base * (2 ** Math.min(loadFails, 3)));
+    const delay = Math.min(60000, idleTicks === 0 ? 15000 : idleTicks === 1 ? 30000 : 60000) * (loadFails ? Math.min(4,2 ** Math.min(loadFails,2)) : 1);
     timer = setTimeout(async () => {
       const got = await load();
       idleTicks = got === 'has-new' ? 0 : idleTicks + 1;
@@ -313,6 +319,7 @@ export const openTextChatModal = ({ friendId, name = 'Друг', core, openModal
     const localId = `local-${Date.now()}-${Math.random().toString(16).slice(2)}`;
     const localMsg = { msgId: localId, clientMsgId: localId, fromFriendId: core.identity?.friendId, text, replyToMsgId: sentReply?.msgId || '', replyText: sentReply?.text || '', createdAt: Date.now(), deliveredAt: 0, readAt: 0, localStatus: 'sending', cryptoVersion: 2, encrypted: true };
     append(localMsg);
+    idleTicks=0; scheduleLoad();
     replyTo = null;
     renderReply();
     try {
@@ -323,10 +330,10 @@ export const openTextChatModal = ({ friendId, name = 'Друг', core, openModal
         const res = { ok: true, msgId: localId, clientMsgId: localId, createdAt: envelope.createdAt, queued: true };
         const createdAt = res.createdAt || Date.now();
         lastAt = Math.max(lastAt, Number(createdAt));
-        updateMessage({ ...localMsg, msgId: res.msgId, createdAt, cryptoVersion: 2, encrypted: true, localStatus: peerTransport?.dc?.readyState === 'open' ? 'sent_direct' : 'queued' });
+        updateMessage({ ...localMsg, msgId: res.msgId, createdAt, cryptoVersion: 2, encrypted: true, localStatus: 'local_queued' });
         void core.flushChatOutbox?.().then(results => {
           const result=results.find(item=>item.clientMsgId===localId);
-          if(result?.ok) updateMessage({...localMsg,msgId:result.msgId||localId,createdAt:result.createdAt||createdAt,cryptoVersion:2,encrypted:true,localStatus:''});
+          if(result?.ok) updateMessage({...localMsg,msgId:result.msgId||localId,createdAt:result.createdAt||createdAt,cryptoVersion:2,encrypted:true,localStatus:'server_synced'});
         }).catch(()=>null);
         return;
       }
@@ -432,10 +439,9 @@ export const openTextChatModal = ({ friendId, name = 'Друг', core, openModal
   };
   const close = () => {
     clearTimeout(timer);
+    clearTimeout(readReceiptTimer);
     cleanupObserver?.disconnect?.();
     void peerTransport?.close();
-    window.removeEventListener('online', onChatOnline);
-    document.removeEventListener('visibilitychange', onChatVisible);
     onActiveChatChange(null);
     ov.vfClose?.();
   };
@@ -524,29 +530,23 @@ export const openTextChatModal = ({ friendId, name = 'Друг', core, openModal
       clearTimeout(timer);
       cleanupObserver?.disconnect?.();
       void peerTransport?.close();
-      window.removeEventListener('online', onChatOnline);
-      document.removeEventListener('visibilitychange', onChatVisible);
+      document.removeEventListener('visibilitychange',onChatVisibility);
+      input?.removeEventListener('input',onChatActivity);
       onActiveChatChange(null);
     }
   });
   cleanupObserver.observe(document.body, { childList: true, subtree: true });
-  const onChatOnline = () => { if (navigator.onLine) void core.flushChatOutbox?.().catch(()=>null); };
-  const onChatVisible = () => { if (!document.hidden) { void core.flushChatOutbox?.().catch(()=>null); void load(); } };
-  window.addEventListener('online', onChatOnline);
-  document.addEventListener('visibilitychange', onChatVisible);
+  const onChatVisibility=()=>{if(!document.hidden){idleTicks=0;void load().then(()=>scheduleLoad());}};
+  const onChatActivity=()=>{idleTicks=0;scheduleLoad();};
+  document.addEventListener('visibilitychange',onChatVisibility);
+  input?.addEventListener('input',onChatActivity);
   onActiveChatChange({ friendId, pushIncomingMessage, scrollToMessage, receiveEnvelope: envelope => {
     if (!envelope || envelope.senderId !== friendId || envelope.friendId !== core.identity?.friendId) return false;
     void core.decryptChatEnvelope(envelope).then(msg => { if (!msg) return; append(msg); lastAt=Math.max(lastAt,Number(msg.createdAt||0)); }).catch(()=>load());
     return true;
   } });
-  if (transportFactory) {
-    peerTransport = new ChatPeerTransport({ core, friendId, onState: state => { if (state === 'open') { clearTimeout(timer); void load(); } else scheduleLoad(); }, onEnvelope: envelope => {
-      if (envelope?.senderId !== friendId || envelope?.friendId !== core.identity?.friendId) return;
-      void core.decryptChatEnvelope(envelope).then(msg => { if (!msg) return; append(msg); lastAt=Math.max(lastAt,Number(msg.createdAt||0)); }).catch(()=>load());
-    } });
-    void core.flushChatOutbox?.().catch(()=>null);
-    void peerTransport.start().then(()=>peerTransport.connect()).catch(()=>scheduleLoad());
-  }
+  // P2P is intentionally disabled during the revision-head measurement stage.
+  peerTransport = null;
   load();
   scheduleLoad();
   setTimeout(() => {

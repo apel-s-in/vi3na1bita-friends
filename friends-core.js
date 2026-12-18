@@ -43,6 +43,8 @@ export class FriendsCore {
     this.onError = () => {};
     this._backgroundQueue = Promise.resolve();
     this._backgroundRequests = new Map();
+    this._chatRevisions = new Map();
+    this._inboxRevision = '';
     this.chatE2eeV2 = CHAT_E2EE_V2;
     this.crypto = new FriendsCrypto({ request: (action, data) => this._req(action, data) });
   }
@@ -288,10 +290,13 @@ export class FriendsCore {
     const cryptoPack = await this.crypto.encryptPayload({ friendId, kind: 'tombstone', subjectMsgId: msgId, payload: { type: 'tombstone', deletedAt } });
     return this._req('chat_delete_v2', { friendId: safe(friendId), msgId: safe(msgId), expectedRevision: Number(message?.revision || 1), deletedAt, crypto: cryptoPack });
   }
-  async getChatMessages({ friendId, after = 0, cursor = '' } = {}) {
-    const result = await this._req('chat_poll', { friendId: safe(friendId), after: Number(after || 0) });
-    const items = await this.crypto.decryptMessages(Array.isArray(result.items) ? result.items : []);
-    return items;
+  async getChatMessages({ friendId, after = 0, forceFull = false } = {}) {
+    const id=safe(friendId), known=this._chatRevisions.get(id)||{};
+    const full=forceFull||(Date.now()-Number(known.fullAt||0)>=300000);
+    const result=await this._req('chat_poll',{friendId:id,after:Number(after||0),knownMsgRev:full?'':safe(known.msgRev),knownRcptRev:full?'':safe(known.rcptRev),knownPrefRev:full?'':safe(known.prefRev),forceFull:full});
+    if(result?.notModified)return [];
+    if(result?.msgRev||result?.rcptRev||result?.prefRev)this._chatRevisions.set(id,{msgRev:safe(result.msgRev),rcptRev:safe(result.rcptRev),prefRev:safe(result.prefRev),fullAt:full?Date.now():Number(known.fullAt||0)});
+    return this.crypto.decryptMessages(Array.isArray(result.items)?result.items:[]);
   }
   async getChatMessage({ friendId, msgId } = {}) {
     const result = await this._req('chat_message_get', { friendId: safe(friendId), msgId: safe(msgId) });
@@ -344,11 +349,11 @@ export class FriendsCore {
   async purgeChatForBoth(friendId) {
     return this._req('chat_purge_both', { friendId: safe(friendId) });
   }
-  async markChatDelivered({ friendId, msgId = '' } = {}) {
-    return this._req('chat_delivery', { friendId: safe(friendId), msgId: safe(msgId) });
+  async markChatDelivered({ friendId, msgId = '', msgIds = [] } = {}) {
+    return this._req('chat_delivery', { friendId:safe(friendId), ...(msgIds.length?{msgIds:[...new Set(msgIds.map(safe).filter(Boolean))].slice(0,100)}:{msgId:safe(msgId)}) });
   }
-  async markChatRead({ friendId, msgId = '' } = {}) {
-    return this._req('chat_read', { friendId: safe(friendId), msgId: safe(msgId) });
+  async markChatRead({ friendId, msgId = '', msgIds = [] } = {}) {
+    return this._req('chat_read', { friendId:safe(friendId), ...(msgIds.length?{msgIds:[...new Set(msgIds.map(safe).filter(Boolean))].slice(0,100)}:{msgId:safe(msgId)}) });
   }
   async getRtcConfig() {
     return this._req('rtc_config', {});
@@ -414,15 +419,16 @@ export class FriendsCore {
   async resetWaitingGame({confirm=false,roomId=''}={}) { this._gameRecoveryCache=null; return this._req('game_reset_waiting',{confirm:!!confirm,roomId:safe(roomId),gameId:'war_hearts'}); }
   async createGameInvite({toFriendId,gameId='war_hearts',requestId}={}) { return this._req('game_invite_create_v2',{toFriendId:safe(toFriendId),gameId:safe(gameId),requestId:safe(requestId)}); }
   async getGameInvite(inviteId) { return this._req('game_invite_get_v2',{inviteId:safe(inviteId)}); }
-  async listGameInvites({cursor='',revision=''}={}) { return this._req('game_invite_list_v2',{cursor:safe(cursor),revision:safe(revision)}); }
+  async listGameInvites({cursor='',revision=''}={}) { const result=await this._req('game_invite_list_v2',{cursor:safe(cursor),revision:safe(revision)}); return result; }
   async respondGameInvite(inviteId,response) { return this._req('game_invite_respond_v2',{inviteId:safe(inviteId),response:safe(response)}); }
   async connectGameInvite(inviteId,instanceId) { return this._req('game_invite_connect_v2',{inviteId:safe(inviteId),instanceId:safe(instanceId)}); }
   async listGameInviteBlocks({cursor=''}={}) { return this._req('game_invite_blocks_v2',{cursor:safe(cursor)}); }
   async setGameInviteBlock(friendId,blocked=true) { return this._req('game_invite_block_v2',{friendId:safe(friendId),blocked:!!blocked}); }
   async getPushes() {
     const device = await this.crypto.ensureDevice();
-    const res = await this._req('push_poll', { deviceId: device.deviceId });
-    return Array.isArray(res.items) ? res.items : [];
+    const res = await this._req('push_poll', { deviceId: device.deviceId, knownRev: this._inboxRevision });
+    if (res?.rev) this._inboxRevision=safe(res.rev);
+    return res?.notModified ? [] : (Array.isArray(res.items) ? res.items : []);
   }
   async ackPushes(pushIds = []) {
     const ids = [...new Set((Array.isArray(pushIds) ? pushIds : [pushIds]).map(safe).filter(Boolean))].slice(0, 100);
