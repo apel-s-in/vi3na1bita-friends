@@ -3,7 +3,7 @@ import { openGameRecovery } from './game-recovery-ui.js?v=session-27';
 // UI поверх FriendsCore: список друзей + добавление (ссылка/код/QR/почта).
 import { getPlayableGames } from './games-registry.js?v=9.6.34';
 import { createFriendsModalAdapter } from './modal-adapter.js?v=9.6.34';
-import { openTextChatModal } from './chat-text-ui.js?v=9.6.34';
+import { openTextChatModal } from './chat-text-ui.js?v=cost2';
 import { openVoiceCallUi } from './voice-call-ui.js?v=9.6.34';
 const esc = v => String(v || '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' })[c]);
 const renderFeatureCards = () => `
@@ -88,7 +88,7 @@ const renderFriendsGuide = webPushEnabled => `
     </div>
   </section>
 `;
-export const mountFriendsUI = (root, core, { onGameInvite = null, onEnableWebPush = null, getUnread = null, getWebPushEnabled = null, onUnreadClick = null, onChatOpened = null, onVoiceOpened = null, onVoiceStateChange = null, onPrivateInviteStart = null, onPrivateInviteAccept = null, onRecoveryState = null, onRecoveryResume = null, onRecoveryInvite = null, onRecoveryAction = null, onPrivateInviteTerminal = null, chatTransportFactory = null } = {}) => {
+export const mountFriendsUI = (root, core, { onGameInvite = null, onEnableWebPush = null, getUnread = null, getWebPushEnabled = null, onUnreadClick = null, onChatOpened = null, onVoiceOpened = null, onVoiceStateChange = null, onPrivateInviteStart = null, onPrivateInviteAccept = null, onRecoveryState = null, onRecoveryResume = null, onRecoveryInvite = null, onRecoveryAction = null, onPrivateInviteTerminal = null } = {}) => {
   if (!root) return null;
   const el = document.createElement('section');
   el.className = 'vf-wrap';
@@ -325,7 +325,6 @@ export const mountFriendsUI = (root, core, { onGameInvite = null, onEnableWebPus
       openModal,
       toast,
       confirmAction: modal.confirm,
-      transportFactory: chatTransportFactory,
       onActiveChatChange: api => {
         activeChatApi = api;
       }

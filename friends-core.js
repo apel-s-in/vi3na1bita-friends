@@ -43,7 +43,8 @@ export class FriendsCore {
     this.onError = () => {};
     this._backgroundQueue = Promise.resolve();
     this._backgroundRequests = new Map();
-    this._chatRevisions = new Map();
+    this._dialogs = new Map();
+    this._receipts = new Map();
     this._inboxRevision = '';
     this.chatE2eeV2 = CHAT_E2EE_V2;
     this.crypto = new FriendsCrypto({ request: (action, data) => this._req(action, data) });
@@ -65,7 +66,14 @@ export class FriendsCore {
       this.invalidateFriendsSnapshot('identity_changed');
       this._gameRecoveryCache = null; this._gameRecoveryTask = null;
     }
+    if (previousFriendId !== this.identity.friendId) {
+      for(const d of this._dialogs.values()){ clearTimeout(d.timer); d.views.clear(); }
+      for(const r of this._receipts.values()) clearTimeout(r.timer);
+      this._dialogs.clear(); this._receipts.clear(); this._inboxRevision='';
+      clearTimeout(this._chatOutboxTimer);
+    }
     this.crypto.setIdentity(this.identity);
+    if(this.isReady() && previousSession!==this.identity.socialSession) this._scheduleOutbox(700);
     return this.identity;
   }
   isReady() {
@@ -224,22 +232,66 @@ export class FriendsCore {
     const result = await this._req('chat_send_batch_v2', { items: normalized });
     return Array.isArray(result.results) ? result.results : [];
   }
-  async enqueueChatEnvelope(envelope) {
-    if (!globalThis.indexedDB) throw new Error('chat_outbox_unavailable');
-    const db = await new Promise((resolve,reject)=>{const r=indexedDB.open('vi3-chat-outbox-v2',1);r.onupgradeneeded=()=>{if(!r.result.objectStoreNames.contains('outbox'))r.result.createObjectStore('outbox',{keyPath:'key'});};r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
-    try { await new Promise((resolve,reject)=>{const tx=db.transaction('outbox','readwrite');tx.objectStore('outbox').put({key:`${safe(envelope.friendId)}:${safe(envelope.clientMsgId)}`,friendId:safe(envelope.friendId),clientMsgId:safe(envelope.clientMsgId),crypto:envelope.crypto,createdAt:Number(envelope.createdAt||Date.now())});tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);}); } finally { db.close(); }
+  _scheduleOutbox(ms){
     clearTimeout(this._chatOutboxTimer);
-    this._chatOutboxTimer = setTimeout(() => this.flushChatOutbox().catch(() => null), 2500);
+    this._chatOutboxTimer=setTimeout(()=>this.flushChatOutbox().catch(()=>{}),ms);
+  }
+  async _outbox(mode,operation){
+    const db=await new Promise((resolve,reject)=>{
+      const r=indexedDB.open('vi3-chat-outbox-v2',1);
+      r.onupgradeneeded=()=>r.result.createObjectStore('outbox',{keyPath:'key'});
+      r.onerror=()=>reject(r.error); r.onsuccess=()=>resolve(r.result);
+    });
+    try {
+      return await new Promise((resolve,reject)=>{
+        const tx=db.transaction('outbox',mode), request=operation(tx.objectStore('outbox'));
+        tx.oncomplete=()=>resolve(request?.result); tx.onabort=()=>reject(tx.error);
+      });
+    } finally {db.close();}
+  }
+  async enqueueChatEnvelope(envelope){
+    const {senderId,friendId,clientMsgId,crypto,createdAt}=envelope;
+    if(!this.isReady()||senderId!==this.identity.friendId||!friendId||!clientMsgId||!crypto) throw new Error('chat_envelope_invalid');
+    const key=JSON.stringify([senderId,friendId,clientMsgId]);
+    await this._outbox('readwrite',store=>store.put({key,senderId,friendId,clientMsgId,crypto,createdAt}));
+    this._scheduleOutbox(500);
     return true;
   }
-  async flushChatOutbox() {
-    if (!globalThis.indexedDB) return [];
-    const db=await new Promise((resolve,reject)=>{const r=indexedDB.open('vi3-chat-outbox-v2',1);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
-    let rows;try{rows=await new Promise((resolve,reject)=>{const r=db.transaction('outbox').objectStore('outbox').getAll();r.onsuccess=()=>resolve(r.result||[]);r.onerror=()=>reject(r.error);});}finally{db.close();}
-    const results=[];for(let i=0;i<rows.length;i+=20){const batch=rows.slice(i,i+20);const part=await this.sendChatBatch(batch.map(x=>({toFriendId:x.friendId,clientMsgId:x.clientMsgId,crypto:x.crypto})));results.push(...part);}
-    const acked=new Set(results.filter(x=>x?.ok).map(x=>x.clientMsgId));
-    if(acked.size){const db2=await new Promise((resolve,reject)=>{const r=indexedDB.open('vi3-chat-outbox-v2',1);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});try{await new Promise((resolve,reject)=>{const tx=db2.transaction('outbox','readwrite'),store=tx.objectStore('outbox');for(const row of rows)if(acked.has(row.clientMsgId))store.delete(row.key);tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);});}finally{db2.close();}}
-    return results;
+  async sendChatMessage(args){
+    const envelope=await this.createChatEnvelope(args);
+    await this.enqueueChatEnvelope(envelope);
+    const results=await this.flushChatOutbox();
+    return results.find(x=>x.clientMsgId===envelope.clientMsgId)||{ok:false,queued:true};
+  }
+  async flushChatOutbox(){
+    if(!this.isReady()||!globalThis.indexedDB)return [];
+    clearTimeout(this._chatOutboxTimer);
+    if(this._flushing){ this._again=true; return this._flushing; }
+    const owner=this.identity.friendId;
+    this._flushing=(async()=>{
+      const results=[];
+      do {
+        this._again=false;
+        const rows=(await this._outbox('readonly',s=>s.getAll())).filter(x=>{
+          if(x.senderId)return x.senderId===owner;
+          try {return JSON.parse(atob(x.crypto.aad.replace(/-/g,'+').replace(/_/g,'/'))).fromFriendId===owner;}catch{return false;}
+        }).sort((a,b)=>a.createdAt-b.createdAt);
+        for(let i=0;i<rows.length;i+=20){
+          if(owner!==this.identity?.friendId)throw new Error('friends_identity_changed');
+          const batch=rows.slice(i,i+20);
+          const reply=await this.sendChatBatch(batch.map(x=>({toFriendId:x.friendId,crypto:x.crypto,clientMsgId:x.clientMsgId})));
+          const ack=batch.filter((x,k)=>reply[k]?.ok&&reply[k].msgId&&reply[k].clientMsgId===x.clientMsgId);
+          if(ack.length)await this._outbox('readwrite',s=>{for(const x of ack)s.delete(x.key);});
+          if(owner!==this.identity?.friendId)throw new Error('friends_identity_changed');
+          results.push(...reply);
+          for(const id of new Set(ack.map(x=>x.friendId)))this.wakeChat(id,600);
+          if(ack.length<batch.length){this._scheduleOutbox(60000);return results;}
+        }
+      }while(this._again);
+      return results;
+    })();
+    try{return await this._flushing;}catch(error){this._scheduleOutbox(30000);throw error;}
+    finally{this._flushing=null;}
   }
   async sendChatEnvelope(envelope) {
     const toFriendId = safe(envelope?.recipientId || envelope?.friendId);
@@ -290,13 +342,75 @@ export class FriendsCore {
     const cryptoPack = await this.crypto.encryptPayload({ friendId, kind: 'tombstone', subjectMsgId: msgId, payload: { type: 'tombstone', deletedAt } });
     return this._req('chat_delete_v2', { friendId: safe(friendId), msgId: safe(msgId), expectedRevision: Number(message?.revision || 1), deletedAt, crypto: cryptoPack });
   }
-  async getChatMessages({ friendId, after = 0, forceFull = false } = {}) {
-    const id=safe(friendId), known=this._chatRevisions.get(id)||{};
-    const full=forceFull||(Date.now()-Number(known.fullAt||0)>=300000);
-    const result=await this._req('chat_poll',{friendId:id,after:Number(after||0),knownMsgRev:full?'':safe(known.msgRev),knownRcptRev:full?'':safe(known.rcptRev),knownPrefRev:full?'':safe(known.prefRev),forceFull:full});
-    if(result?.notModified)return [];
-    if(result?.msgRev||result?.rcptRev||result?.prefRev)this._chatRevisions.set(id,{msgRev:safe(result.msgRev),rcptRev:safe(result.rcptRev),prefRev:safe(result.prefRev),fullAt:full?Date.now():Number(known.fullAt||0)});
-    return this.crypto.decryptMessages(Array.isArray(result.items)?result.items:[]);
+  _dialog(id){
+    if(!this._dialogs.has(id))this._dialogs.set(id,{id,views:new Set(),rows:[],empty:0,full:0,at:0,active:Date.now()});
+    return this._dialogs.get(id);
+  }
+  watchChat(id,view){
+    const d=this._dialog(id);
+    d.views.add(view); d.active=Date.now();
+    if(d.at && this.isReady())view(this._liveRows(d));
+    if(!d.task && !d.timer)this.wakeChat(id,0);
+    return ()=>{
+      d.views.delete(view);
+      if(!d.views.size){clearTimeout(d.timer);d.timer=0;if(!d.task)this._dialogs.delete(id);}
+    };
+  }
+  _liveRows(d){
+    const cutoff=Date.now()+(d.delta||0)-(d.days||30)*86400000;
+    return d.rows.filter(m=>m.createdAt>=cutoff);
+  }
+  wakeChat(id,delay=0){
+    const d=this._dialogs.get(id);
+    if(!d?.views.size)return false;
+    d.active=Date.now(); d.empty=0;
+    if(d.task){if(delay<15000)d.dirty=true;return true;}
+    this._armChat(d,delay);return true;
+  }
+  _armChat(d,delay){
+    if(!d.views.size||this._dialogs.get(d.id)!==d)return;
+    const due=Date.now()+delay;
+    if(d.timer&&d.due<=due)return;
+    clearTimeout(d.timer); d.due=due;
+    d.timer=setTimeout(()=>{
+      d.timer=0;
+      if(Date.now()-d.active>=300000)return;
+      this.getChatMessages({friendId:d.id}).catch(()=>{});
+    },delay);
+  }
+  async getChatMessages({friendId,after=0,cached=false,forceFull=false}={}){
+    if(!this.isReady())throw new Error('friends_identity_required');
+    const id=safe(friendId),d=this._dialog(id),owner=this.identity.friendId;
+    if(cached && d.at && !forceFull)return this._liveRows(d);
+    if(!d.task){
+      clearTimeout(d.timer);d.timer=0;
+      d.task=(async()=>{
+        const full=forceFull||!d.full||Date.now()-d.full>=300000;
+        const res=await this._req('chat_poll',{friendId:id,snapshot:true,after:0,forceFull:full,...(full?{}:d.known)});
+        if(this._dialogs.get(id)!==d||owner!==this.identity?.friendId)throw new Error('friends_identity_changed');
+        const rows=res.notModified?this._liveRows(d):await this.crypto.decryptMessages(res.items||[]);
+        if(this._dialogs.get(id)!==d||owner!==this.identity?.friendId)throw new Error('friends_identity_changed');
+        const changed=!res.notModified||rows.length!==d.rows.length;
+        if(!res.notModified){
+          d.days=res.retentionDays||30; d.delta=res.serverNow?res.serverNow-Date.now():0;
+          d.known=rows.some(m=>m.decryptFailed)?{}:{knownMsgRev:res.msgRev,knownRcptRev:res.rcptRev,knownPrefRev:res.prefRev};
+          if(full)d.full=Date.now();
+        }
+        d.rows=rows;d.at=Date.now();d.empty=changed?0:d.empty+1;d.failures=0;
+        if(changed)for(const view of d.views){try{view(this._liveRows(d));}catch(e){console.warn('chat_view_error',e.name);}}
+      })().catch(err=>{
+        d.failures=(d.failures||0)+1;
+        if(/friendship_required|player_not_registered/.test(err.message)){d.rows=[];d.known={};d.full=0;for(const view of d.views)view([]);}
+        throw err;
+      }).finally(()=>{
+        d.task=null;
+        const wait=d.failures?Math.min(120000,15000*2**d.failures):d.dirty?300:[15000,30000,60000][Math.min(2,d.empty)];
+        d.dirty=false;this._armChat(d,wait);
+        if(!d.views.size&&this._dialogs.get(id)===d)this._dialogs.delete(id);
+      });
+    }
+    await d.task;
+    return this._liveRows(d).filter(m=>Math.max(m.createdAt||0,m.updatedAt||0,m.readAt||0,m.deliveredAt||0)>after);
   }
   async getChatMessage({ friendId, msgId } = {}) {
     const result = await this._req('chat_message_get', { friendId: safe(friendId), msgId: safe(msgId) });
@@ -337,6 +451,7 @@ export class FriendsCore {
     return this.crypto.setSafetyVerified(friendId, safety);
   }
   async clearChat(friendId) {
+    this.wakeChat(friendId,800);
     return this._req('chat_clear', { friendId: safe(friendId) });
   }
   async getChatSettings(friendId) {
@@ -349,11 +464,33 @@ export class FriendsCore {
   async purgeChatForBoth(friendId) {
     return this._req('chat_purge_both', { friendId: safe(friendId) });
   }
-  async markChatDelivered({ friendId, msgId = '', msgIds = [] } = {}) {
-    return this._req('chat_delivery', { friendId:safe(friendId), ...(msgIds.length?{msgIds:[...new Set(msgIds.map(safe).filter(Boolean))].slice(0,100)}:{msgId:safe(msgId)}) });
-  }
-  async markChatRead({ friendId, msgId = '', msgIds = [] } = {}) {
-    return this._req('chat_read', { friendId:safe(friendId), ...(msgIds.length?{msgIds:[...new Set(msgIds.map(safe).filter(Boolean))].slice(0,100)}:{msgId:safe(msgId)}) });
+  async markChatDelivered(args){return this._queueReceipt(args,false);}
+  async markChatRead(args){return this._queueReceipt(args,true);}
+  _queueReceipt({friendId,msgId,msgIds=[]},read){
+    const ids=[...msgIds,msgId].filter(Boolean);
+    if(!ids.length||!friendId||!this.isReady())return {queued:0};
+    const r=this._receipts.get(friendId)||{pending:new Map(),sent:new Map()};
+    this._receipts.set(friendId,r);
+    for(const id of ids){
+      if(r.sent.get(id)||(!read&&r.sent.has(id)))continue;
+      r.pending.set(id,read||!!r.pending.get(id));
+    }
+    const drain=async()=>{
+      if(this._receipts.get(friendId)!==r)return;
+      let wait=1800;
+      try{
+        for(const mode of [true,false]){
+          const ids=[...r.pending].filter(([,v])=>v===mode).slice(0,80).map(([k])=>k);
+          if(!ids.length||this._receipts.get(friendId)!==r)continue;
+          await this._req(mode?'chat_read':'chat_delivery',{friendId,msgIds:ids});
+          for(const id of ids){if(r.pending.get(id)===mode)r.pending.delete(id);r.sent.set(id,mode);}
+          while(r.sent.size>500)r.sent.delete(r.sent.keys().next().value);
+        }
+      }catch{wait=30000;}
+      r.timer=r.pending.size&&this._receipts.get(friendId)===r?setTimeout(drain,wait):0;
+    };
+    if(!r.timer&&r.pending.size)r.timer=setTimeout(drain,1800);
+    return {queued:r.pending.size};
   }
   async getRtcConfig() {
     return this._req('rtc_config', {});
@@ -426,8 +563,11 @@ export class FriendsCore {
   async setGameInviteBlock(friendId,blocked=true) { return this._req('game_invite_block_v2',{friendId:safe(friendId),blocked:!!blocked}); }
   async getPushes() {
     const device = await this.crypto.ensureDevice();
-    const res = await this._req('push_poll', { deviceId: device.deviceId, knownRev: this._inboxRevision });
-    if (res?.rev) this._inboxRevision=safe(res.rev);
+    const full=this._pushDevice!==device.deviceId||Date.now()-(this._pushFull||0)>=300000;
+    const res=await this._req('push_poll',{deviceId:device.deviceId,knownRev:full?'':this._inboxRevision});
+    if(full)this._pushFull=Date.now();
+    this._pushDevice=device.deviceId;
+    this._inboxRevision=res.items?.length?'':safe(res.rev);
     return res?.notModified ? [] : (Array.isArray(res.items) ? res.items : []);
   }
   async ackPushes(pushIds = []) {

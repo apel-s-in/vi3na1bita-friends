@@ -1,7 +1,6 @@
 // /Friends/chat-text-ui.js
 // Текстовый чат: UI, optimistic-send, reply/quote, reactions, retry, adaptive polling.
 import { openCryptoDevicesUi } from './crypto-devices-ui.js?v=9.6.34';
-import { ChatPeerTransport } from './chat-peer-transport.js?v=chat-v2';
 const esc = v => String(v || '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' })[c]);
 const fmtChatTime = ts => {
   const d = new Date(Number(ts || Date.now()));
@@ -14,27 +13,18 @@ const fmtChatTime = ts => {
 };
 const fmtStatusTime = ts => (Number(ts || 0) > 0 ? fmtChatTime(ts) : '—');
 const REACTION_EMOJIS = ['❤️', '👍', '🔥', '👏', '😱', '👎', '🥰'];
-export const openTextChatModal = ({ friendId, name = 'Друг', core, openModal, toast, confirmAction = async () => false, onActiveChatChange = () => {}, transportFactory = null } = {}) => {
+export const openTextChatModal = ({ friendId, name = 'Друг', core, openModal, toast, confirmAction = async () => false, onActiveChatChange = () => {} } = {}) => {
   if (!friendId || !core || typeof openModal !== 'function') return false;
-  let lastAt = 0;
-  let cursor = '';
-  let peerTransport = null;
-  let timer = 0;
-  let loadBusy = false;
-  let loadFails = 0;
-  let idleTicks = 0;
+  let unsubscribe=null, closed=false;
   let replyTo = null;
   let sendBusy = false;
-  const readReceiptQueue = new Set();
-  const readReceiptSent = new Set();
-  let readReceiptTimer = 0;
-  const queueReadReceipts = ids => { for (const id of ids) if (id && !readReceiptSent.has(id)) readReceiptQueue.add(id); clearTimeout(readReceiptTimer); if (readReceiptQueue.size) readReceiptTimer=setTimeout(async()=>{ const batch=[...readReceiptQueue].slice(0,100); batch.forEach(id=>readReceiptQueue.delete(id)); try { await core.markChatRead?.({friendId,msgIds:batch}); batch.forEach(id=>readReceiptSent.add(id)); } catch { batch.forEach(id=>readReceiptQueue.add(id)); } },1800); };
   let cleanupObserver = null;
   const seen = new Set();
   const rowsByMsgId = new Map();
   const rowsByClientId = new Map();
   const messagesById = new Map();
   const statusLabel = msg => {
+    if (['local_queued','sending'].includes(msg.localStatus)) return '… в очереди';
     if (msg.localStatus === 'failed') return '⚠️ не доставлено';
     if (msg.readAt) return '✓✓ прочитано';
     if (msg.deliveredAt) return '✓✓ доставлено';
@@ -93,13 +83,13 @@ export const openTextChatModal = ({ friendId, name = 'Друг', core, openModal
   retentionSelect?.addEventListener('change', async () => {
     try {
       await core.setChatRetention(friendId, Number(retentionSelect.value));
-      lastAt = 0;
+      core.wakeChat(friendId);
       seen.clear();
       rowsByMsgId.clear();
       rowsByClientId.clear();
       messagesById.clear();
       log.innerHTML = '';
-      await load();
+
       toast?.('Срок хранения сохранён');
     } catch (err) {
       toast?.(`Ошибка: ${err.message}`);
@@ -251,98 +241,35 @@ export const openTextChatModal = ({ friendId, name = 'Друг', core, openModal
     log.append(row);
     log.scrollTop = log.scrollHeight;
   };
+  const showSnapshot = items => {
+    if(closed||document.hidden)return;
+    const ids=new Set(items.map(m=>m.msgId));
+    for(const [id,row] of rowsByMsgId){
+      const m=messagesById.get(id);
+      if(ids.has(id)||['sending','local_queued','failed'].includes(m?.localStatus))continue;
+      row.remove();rowsByMsgId.delete(id);messagesById.delete(id);seen.delete(id);
+      if(m?.clientMsgId){rowsByClientId.delete(m.clientMsgId);messagesById.delete(m.clientMsgId);seen.delete(m.clientMsgId);}
+    }
+    for(const m of items)append({...m,localStatus:'server_synced'});
+    const msgIds=items.filter(m=>m.fromFriendId===friendId&&!m.readAt&&!m.decryptFailed).map(m=>m.msgId);
+    if(msgIds.length)void core.markChatRead({friendId,msgIds});
+  };
   const pushIncomingMessage = msg => {
-    if (!msg || msg.fromFriendId !== friendId) return false;
-    if (msg.cryptoVersion === 2 && msg.crypto && core.decryptChatEnvelope) {
-      void core.decryptChatEnvelope({ ...msg, senderId: msg.senderId || msg.fromFriendId, friendId: msg.toFriendId || core.identity?.friendId }).then(decrypted => { if (!decrypted) return; append(decrypted); lastAt=Math.max(lastAt,Number(decrypted.createdAt||0)); }).catch(()=>load());
-      return true;
-    }
-    if (msg.cryptoVersion === 2 && msg.crypto && core.decryptChatEnvelope) {
-      void core.decryptChatEnvelope({ ...msg, senderId: msg.senderId || msg.fromFriendId, friendId: msg.toFriendId || core.identity?.friendId }).then(decrypted => { if (!decrypted) return; append(decrypted); lastAt=Math.max(lastAt,Number(decrypted.createdAt||0),Number(decrypted.updatedAt||0)); log.scrollTop=log.scrollHeight; }).catch(()=>load());
-      return true;
-    }
-    if (Number(msg.cryptoVersion || 0) === 2 && !msg.crypto) {
-      load().catch(() => false);
-      return true;
-    }
-    append({
-      msgId: msg.msgId || msg.pushId || `push-${Date.now()}`,
-      clientMsgId: msg.clientMsgId || '',
-      fromFriendId: msg.fromFriendId,
-      toFriendId: core.identity?.friendId,
-      text: msg.text || '',
-      replyToMsgId: msg.replyToMsgId || '',
-      replyText: msg.replyText || '',
-      reactions: msg.reactions || {},
-      createdAt: msg.createdAt || Date.now(),
-      deliveredAt: msg.deliveredAt || msg.createdAt || Date.now(),
-      readAt: msg.readAt || Date.now()
-    });
-    lastAt = Math.max(lastAt, Number(msg.createdAt || 0), Number(msg.updatedAt || 0));
-    log.scrollTop = log.scrollHeight;
-    return true;
-  };
-  const load = async () => {
-    if (loadBusy || document.hidden) return false;
-    loadBusy = true;
-    try {
-      const items = await core.getChatMessages({ friendId, after: lastAt });
-      loadFails = 0;
-      const readIds=[];
-      items.forEach(msg => {
-        lastAt = Math.max(lastAt, Number(msg.createdAt || 0), Number(msg.updatedAt || 0));
-        append(msg);
-        if (msg.fromFriendId === friendId && msg.msgId && !msg.readAt) readIds.push(msg.msgId);
-      });
-      queueReadReceipts(readIds);
-      return items.length ? 'has-new' : true;
-    } catch (err) {
-      loadFails = Math.min(loadFails + 1, 8);
-      if (Number(err?.status) === 429) loadFails = Math.max(loadFails, 5);
-      return false;
-    } finally {
-      loadBusy = false;
-    }
-  };
-  const scheduleLoad = () => {
-    clearTimeout(timer);
-    if (peerTransport?.dc?.readyState === 'open' || document.hidden) return;
-    const delay = Math.min(60000, idleTicks === 0 ? 15000 : idleTicks === 1 ? 30000 : 60000) * (loadFails ? Math.min(4,2 ** Math.min(loadFails,2)) : 1);
-    timer = setTimeout(async () => {
-      const got = await load();
-      idleTicks = got === 'has-new' ? 0 : idleTicks + 1;
-      scheduleLoad();
-    }, delay);
+    if(closed||document.hidden||msg?.fromFriendId!==friendId)return false;
+    return core.wakeChat(friendId,150);
   };
   const sendText = async text => {
     const sentReply = replyTo;
     const localId = `local-${Date.now()}-${Math.random().toString(16).slice(2)}`;
     const localMsg = { msgId: localId, clientMsgId: localId, fromFriendId: core.identity?.friendId, text, replyToMsgId: sentReply?.msgId || '', replyText: sentReply?.text || '', createdAt: Date.now(), deliveredAt: 0, readAt: 0, localStatus: 'sending', cryptoVersion: 2, encrypted: true };
     append(localMsg);
-    idleTicks=0; scheduleLoad();
+    core.wakeChat(friendId,15000);
     replyTo = null;
     renderReply();
     try {
-      const envelope = core.createChatEnvelope ? await core.createChatEnvelope({ toFriendId: friendId, text, replyToMsgId: sentReply?.msgId || '', replyText: sentReply?.text || '', clientMsgId: localId }) : null;
-      if (envelope && core.enqueueChatEnvelope) {
-        await core.enqueueChatEnvelope(envelope);
-        if (peerTransport?.dc?.readyState === 'open') await peerTransport.send(envelope);
-        const res = { ok: true, msgId: localId, clientMsgId: localId, createdAt: envelope.createdAt, queued: true };
-        const createdAt = res.createdAt || Date.now();
-        lastAt = Math.max(lastAt, Number(createdAt));
-        updateMessage({ ...localMsg, msgId: res.msgId, createdAt, cryptoVersion: 2, encrypted: true, localStatus: 'local_queued' });
-        void core.flushChatOutbox?.().then(results => {
-          const result=results.find(item=>item.clientMsgId===localId);
-          if(result?.ok) updateMessage({...localMsg,msgId:result.msgId||localId,createdAt:result.createdAt||createdAt,cryptoVersion:2,encrypted:true,localStatus:'server_synced'});
-        }).catch(()=>null);
-        return;
-      }
-      const res = envelope && core.sendChatEnvelope ? await core.sendChatEnvelope(envelope) : await core.sendChatMessage({ toFriendId: friendId, text, replyToMsgId: sentReply?.msgId || '', replyText: sentReply?.text || '', clientMsgId: localId });
-      const createdAt = res.createdAt || Date.now();
-      lastAt = Math.max(lastAt, Number(createdAt || 0));
-      const realMsg = { ...localMsg, msgId: res.msgId || localId, createdAt, deliveredAt: res?.webPush?.sent > 0 ? createdAt : 0, cryptoVersion: 2, encrypted: true, localStatus: '' };
-      seen.add(realMsg.msgId);
-      updateMessage(realMsg);
+      const envelope=await core.createChatEnvelope({toFriendId:friendId,text,replyToMsgId:sentReply?.msgId||'',replyText:sentReply?.text||'',clientMsgId:localId});
+      await core.enqueueChatEnvelope(envelope);
+      updateMessage({...localMsg,localStatus:'local_queued'});
     } catch (err) {
       const raw = String(err?.message || 'send_failed');
       const friendly = raw.includes('crypto_peer_not_ready')
@@ -430,21 +357,22 @@ export const openTextChatModal = ({ friendId, name = 'Друг', core, openModal
       try {
         const result = await core.deleteChatMessage({ friendId, msgId: msg.msgId, message: msg });
         updateMessage({ ...msg, text: 'Сообщение удалено', replyToMsgId: '', replyText: '', reactions: {}, deletedAt: Number(result.at || Date.now()), updatedAt: Number(result.at || Date.now()), encrypted: true, cryptoVersion: 2 });
-        lastAt = Math.max(lastAt, Number(result.at || Date.now()));
+      core.wakeChat(friendId);
         menu.vfClose?.();
       } catch (err) {
         toast?.(`Ошибка: ${err.message}`);
       }
     };
   };
-  const close = () => {
-    clearTimeout(timer);
-    clearTimeout(readReceiptTimer);
-    cleanupObserver?.disconnect?.();
-    void peerTransport?.close();
+  const dispose = () => {
+    if(closed)return;
+    closed=true;unsubscribe?.();cleanupObserver?.disconnect();
+    document.removeEventListener('visibilitychange',visibility);
+    window.removeEventListener('online',online);
+    for(const name of ['input','pointerdown','keydown'])ov.removeEventListener(name,activate);
     onActiveChatChange(null);
-    ov.vfClose?.();
   };
+  const close=()=>{dispose();ov.vfClose?.();};
   const counterEl = ov.querySelector('.vf-chat-counter');
   const autoGrow = () => {
     if (!input) return;
@@ -475,7 +403,7 @@ export const openTextChatModal = ({ friendId, name = 'Друг', core, openModal
     if (!confirmed) return;
     try {
       await core.clearChat(friendId);
-      lastAt = Date.now();
+      core.wakeChat(friendId);
       seen.clear();
       rowsByMsgId.clear();
       rowsByClientId.clear();
@@ -492,7 +420,7 @@ export const openTextChatModal = ({ friendId, name = 'Друг', core, openModal
     if (!confirmed) return;
     try {
       await core.purgeChatForBoth(friendId);
-      lastAt = Date.now();
+      core.wakeChat(friendId);
       seen.clear();
       rowsByMsgId.clear();
       rowsByClientId.clear();
@@ -525,30 +453,19 @@ export const openTextChatModal = ({ friendId, name = 'Друг', core, openModal
       sendBusy = false;
     }
   };
-  cleanupObserver = new MutationObserver(() => {
-    if (!document.body.contains(ov)) {
-      clearTimeout(timer);
-      cleanupObserver?.disconnect?.();
-      void peerTransport?.close();
-      document.removeEventListener('visibilitychange',onChatVisibility);
-      input?.removeEventListener('input',onChatActivity);
-      onActiveChatChange(null);
-    }
-  });
-  cleanupObserver.observe(document.body, { childList: true, subtree: true });
-  const onChatVisibility=()=>{if(!document.hidden){idleTicks=0;void load().then(()=>scheduleLoad());}};
-  const onChatActivity=()=>{idleTicks=0;scheduleLoad();};
-  document.addEventListener('visibilitychange',onChatVisibility);
-  input?.addEventListener('input',onChatActivity);
-  onActiveChatChange({ friendId, pushIncomingMessage, scrollToMessage, receiveEnvelope: envelope => {
-    if (!envelope || envelope.senderId !== friendId || envelope.friendId !== core.identity?.friendId) return false;
-    void core.decryptChatEnvelope(envelope).then(msg => { if (!msg) return; append(msg); lastAt=Math.max(lastAt,Number(msg.createdAt||0)); }).catch(()=>load());
-    return true;
-  } });
-  // P2P is intentionally disabled during the revision-head measurement stage.
-  peerTransport = null;
-  load();
-  scheduleLoad();
+  const visibility=()=>{
+    if(document.hidden){unsubscribe?.();unsubscribe=null;}
+    else if(!closed&&!unsubscribe)unsubscribe=core.watchChat(friendId,showSnapshot);
+  };
+  const activate=()=>core.wakeChat(friendId,15000);
+  const online=()=>{core.wakeChat(friendId);void core.flushChatOutbox().catch(()=>{});};
+  cleanupObserver=new MutationObserver(()=>{if(!ov.isConnected)dispose();});
+  cleanupObserver.observe(document.body,{childList:true,subtree:true});
+  document.addEventListener('visibilitychange',visibility);
+  window.addEventListener('online',online);
+  for(const name of ['input','pointerdown','keydown'])ov.addEventListener(name,activate);
+  onActiveChatChange({friendId,pushIncomingMessage,scrollToMessage});
+  visibility();
   setTimeout(() => {
     autoGrow();
     input?.focus?.();
