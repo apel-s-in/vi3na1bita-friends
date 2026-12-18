@@ -42,6 +42,7 @@ vi3na1bita-friends/
 ├── .meta/
 ├── .nojekyll
 ├── ai-rules.txt
+├── chat-peer-transport.js
 ├── chat-text-ui.js
 ├── crypto-devices-ui.js
 ├── embedded-rpc-contract.js
@@ -57,7 +58,7 @@ vi3na1bita-friends/
 ├── styles.css
 └── voice-call-ui.js
 
-Сгенерировано: 2026-12-18 20:42:37 UTC
+Сгенерировано: 2026-12-18 21:16:06 UTC
 
 //=================================================
 // FILE: /.github/workflows/deploy.yml
@@ -1099,10 +1100,34 @@ jobs:
           fi
 
 //=================================================
+// FILE: /chat-peer-transport.js
+// Shared on-demand peer transport for one active E2EE personal chat.
+const randomId=()=>globalThis.crypto?.randomUUID?.()||`${Date.now()}_${Math.random().toString(36).slice(2)}`;
+export class ChatPeerTransport {
+  constructor({core,friendId,onEnvelope=()=>{},onState=()=>{}}={}) { this.core=core;this.friendId=String(friendId||'');this.peerId=`${core?.identity?.friendId}:chat:${randomId()}`;this.onEnvelope=onEnvelope;this.onState=onState;this.pc=null;this.dc=null;this.pollTimer=0;this.pollBusy=false;this.closed=false;this.generation=0;this.pendingIce=[];this.lastSignalSeq=new Set();this.heartbeatTimer=0;this.failures=0;this.disconnectTimer=0;this.signalQueue=[];this.restarting=false; }
+  async start(){ if(!this.core||!this.friendId||!this.core.isReady?.())throw new Error('chat_peer_identity_required'); const registered=await this.core.registerChatPeer({friendId:this.friendId,peerId:this.peerId});if(registered?.ok===false)throw new Error(registered.reason||'chat_peer_registration_failed');this._schedulePoll(0);this.heartbeatTimer=setInterval(()=>{if(!this.closed)this.core.registerChatPeer({friendId:this.friendId,peerId:this.peerId}).catch(()=>{});},20000);return this; }
+  async _ensurePeer(initiator=false){if(this.pc)return;const cfg=await this.core.getRtcConfig().catch(()=>({iceServers:[]}));const pc=this.pc=new RTCPeerConnection({iceServers:cfg.iceServers||[]});pc.onicecandidate=e=>{if(e.candidate)this._signal('ice',e.candidate.toJSON?.()||e.candidate);};pc.onconnectionstatechange=()=>{this.onState(pc.connectionState);if(pc.connectionState==='disconnected'){clearTimeout(this.disconnectTimer);this.disconnectTimer=setTimeout(()=>{if(this.pc===pc&&pc.connectionState==='disconnected'){this._fallback();void this._restart();}},8000);}if(['failed','closed'].includes(pc.connectionState)){this._fallback();void this._restart();}};pc.ondatachannel=e=>this._bind(e.channel);if(initiator)this._bind(pc.createDataChannel('private-chat-v2',{ordered:true})); }
+  _bind(dc){this.dc=dc;dc.onopen=()=>{clearTimeout(this.pollTimer);this.onState('open');};dc.onclose=()=>{this.onState('closed');this._fallback();void this._restart();};dc.onmessage=e=>{if(typeof e.data!=='string'||e.data.length>64000)return;let packet;try{packet=JSON.parse(e.data);}catch{return;}if(packet?.type!=='E2EE_CHAT_V2'||!packet.envelope)return;this.onEnvelope(packet.envelope);};}
+  async connect(){if(this.closed||this.pc||this.core.identity.friendId.localeCompare(this.friendId)>0)return;const generation=++this.generation;await this._ensurePeer(true);const offer=await this.pc.createOffer();await this.pc.setLocalDescription(offer);await this._signal('offer',this.pc.localDescription);if(generation!==this.generation)return;}
+  async _signal(type,data){if(this.closed)return;this.signalQueue.push({type,data});await this._flushSignals();}
+  async _flushSignals(){if(this.closed||!this.signalQueue.length)return;while(this.signalQueue.length&&!this.closed){const item=this.signalQueue[0];try{const r=await this.core.sendChatPeerSignal({friendId:this.friendId,fromPeerId:this.peerId,type:item.type,data:item.data});if(r?.ok===false)throw new Error(r.reason||'signal_failed');this.signalQueue.shift();this.failures=0;}catch{this.failures=Math.min(this.failures+1,5);this.onState('signaling-retry');return;}}} 
+  async _restart(){if(this.closed||this.restarting)return;this.restarting=true;try{this.dc?.close();this.pc?.close();this.dc=null;this.pc=null;this.peerId=`${this.core.identity?.friendId}:chat:${randomId()}`;this.lastSignalSeq.clear();this.pendingIce.length=0;await this.core.registerChatPeer({friendId:this.friendId,peerId:this.peerId});this._schedulePoll(0);if(this.core.identity.friendId.localeCompare(this.friendId)<0)await this.connect();}catch{this._schedulePoll(5000);}finally{this.restarting=false;}}
+  _schedulePoll(ms=1200){clearTimeout(this.pollTimer);if(!this.closed)this.pollTimer=setTimeout(()=>void this._poll(),ms);}
+  async _poll(){if(this.closed||this.pollBusy)return;this.pollBusy=true;let delay=15000;try{const registered=await this.core.registerChatPeer({friendId:this.friendId,peerId:this.peerId});if(registered?.ok===false)throw new Error(registered.reason||'chat_peer_registration_failed');await this._flushSignals();const messages=await this.core.pollChatPeerSignals({friendId:this.friendId,peerId:this.peerId});for(const m of messages){if(!m?.seq||this.lastSignalSeq.has(m.seq))continue;this.lastSignalSeq.add(m.seq);if(this.lastSignalSeq.size>256)this.lastSignalSeq.delete(this.lastSignalSeq.values().next().value);if(m.type==='offer'){await this._ensurePeer(false);await this.pc.setRemoteDescription(m.data);await this._flushIce();const answer=await this.pc.createAnswer();await this.pc.setLocalDescription(answer);await this._signal('answer',this.pc.localDescription);}else if(m.type==='answer'&&this.pc){await this.pc.setRemoteDescription(m.data);await this._flushIce();}else if(m.type==='ice'){if(!this.pc?.remoteDescription)this.pendingIce.push(m.data);else await this.pc.addIceCandidate(m.data).catch(()=>{});}await this.core.ackChatPeerSignal?.({friendId:this.friendId,peerId:this.peerId,seq:m.seq}).catch(()=>{});}
+if(!this.pc)delay=10000;else if(this.dc?.readyState==='open'){clearTimeout(this.pollTimer);return;}else delay=1500;this.failures=0;
+}catch{this.failures=Math.min(this.failures+1,5);delay=Math.min(60000,delay*(2**this.failures));}finally{this.pollBusy=false;this._schedulePoll(delay);}}
+  async _flushIce(){while(this.pendingIce.length&&this.pc?.remoteDescription){const c=this.pendingIce.shift();await this.pc.addIceCandidate(c).catch(()=>{});}}
+  async send(envelope){if(this.dc?.readyState!=='open')return false;this.dc.send(JSON.stringify({type:'E2EE_CHAT_V2',envelope}));return true;}
+  _fallback(){this.onState('fallback');}
+  async close(){this.closed=true;this.generation++;clearTimeout(this.pollTimer);clearTimeout(this.disconnectTimer);clearInterval(this.heartbeatTimer);this.dc?.close();this.pc?.close();this.dc=null;this.pc=null;this.onState('closed');}
+}
+
+//=================================================
 // FILE: /chat-text-ui.js
 // /Friends/chat-text-ui.js
 // Текстовый чат: UI, optimistic-send, reply/quote, reactions, retry, adaptive polling.
 import { openCryptoDevicesUi } from './crypto-devices-ui.js?v=9.6.32';
+import { ChatPeerTransport } from './chat-peer-transport.js?v=chat-v2';
 const esc = v => String(v || '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' })[c]);
 const fmtChatTime = ts => {
   const d = new Date(Number(ts || Date.now()));
@@ -1115,9 +1140,11 @@ const fmtChatTime = ts => {
 };
 const fmtStatusTime = ts => (Number(ts || 0) > 0 ? fmtChatTime(ts) : '—');
 const REACTION_EMOJIS = ['❤️', '👍', '🔥', '👏', '😱', '👎', '🥰'];
-export const openTextChatModal = ({ friendId, name = 'Друг', core, openModal, toast, confirmAction = async () => false, onActiveChatChange = () => {} } = {}) => {
+export const openTextChatModal = ({ friendId, name = 'Друг', core, openModal, toast, confirmAction = async () => false, onActiveChatChange = () => {}, transportFactory = null } = {}) => {
   if (!friendId || !core || typeof openModal !== 'function') return false;
   let lastAt = 0;
+  let cursor = '';
+  let peerTransport = null;
   let timer = 0;
   let loadBusy = false;
   let loadFails = 0;
@@ -1349,6 +1376,10 @@ export const openTextChatModal = ({ friendId, name = 'Друг', core, openModal
   const pushIncomingMessage = msg => {
     if (!msg || msg.fromFriendId !== friendId) return false;
     if (msg.cryptoVersion === 2 && msg.crypto && core.decryptChatEnvelope) {
+      void core.decryptChatEnvelope({ ...msg, senderId: msg.senderId || msg.fromFriendId, friendId: msg.toFriendId || core.identity?.friendId }).then(decrypted => { if (!decrypted) return; append(decrypted); lastAt=Math.max(lastAt,Number(decrypted.createdAt||0)); }).catch(()=>load());
+      return true;
+    }
+    if (msg.cryptoVersion === 2 && msg.crypto && core.decryptChatEnvelope) {
       void core.decryptChatEnvelope({ ...msg, senderId: msg.senderId || msg.fromFriendId, friendId: msg.toFriendId || core.identity?.friendId }).then(decrypted => { if (!decrypted) return; append(decrypted); lastAt=Math.max(lastAt,Number(decrypted.createdAt||0),Number(decrypted.updatedAt||0)); log.scrollTop=log.scrollHeight; }).catch(()=>load());
       return true;
     }
@@ -1377,7 +1408,7 @@ export const openTextChatModal = ({ friendId, name = 'Друг', core, openModal
     if (loadBusy || document.hidden) return false;
     loadBusy = true;
     try {
-      const items = await core.getChatMessages({ friendId, after: lastAt });
+      const items = await core.getChatMessages({ friendId, after: lastAt, cursor });
       loadFails = 0;
       items.forEach(msg => {
         lastAt = Math.max(lastAt, Number(msg.createdAt || 0), Number(msg.updatedAt || 0));
@@ -1394,6 +1425,7 @@ export const openTextChatModal = ({ friendId, name = 'Друг', core, openModal
   };
   const scheduleLoad = () => {
     clearTimeout(timer);
+    if (peerTransport?.dc?.readyState === 'open' || document.hidden) return;
     const base = idleTicks > 4 ? 120000 : 45000;
     const delay = Math.min(300000, base * (2 ** Math.min(loadFails, 3)));
     timer = setTimeout(async () => {
@@ -1411,6 +1443,19 @@ export const openTextChatModal = ({ friendId, name = 'Друг', core, openModal
     renderReply();
     try {
       const envelope = core.createChatEnvelope ? await core.createChatEnvelope({ toFriendId: friendId, text, replyToMsgId: sentReply?.msgId || '', replyText: sentReply?.text || '', clientMsgId: localId }) : null;
+      if (envelope && core.enqueueChatEnvelope) {
+        await core.enqueueChatEnvelope(envelope);
+        if (peerTransport?.dc?.readyState === 'open') await peerTransport.send(envelope);
+        const res = { ok: true, msgId: localId, clientMsgId: localId, createdAt: envelope.createdAt, queued: true };
+        const createdAt = res.createdAt || Date.now();
+        lastAt = Math.max(lastAt, Number(createdAt));
+        updateMessage({ ...localMsg, msgId: res.msgId, createdAt, cryptoVersion: 2, encrypted: true, localStatus: peerTransport?.dc?.readyState === 'open' ? 'sent_direct' : 'queued' });
+        void core.flushChatOutbox?.().then(results => {
+          const result=results.find(item=>item.clientMsgId===localId);
+          if(result?.ok) updateMessage({...localMsg,msgId:result.msgId||localId,createdAt:result.createdAt||createdAt,cryptoVersion:2,encrypted:true,localStatus:''});
+        }).catch(()=>null);
+        return;
+      }
       const res = envelope && core.sendChatEnvelope ? await core.sendChatEnvelope(envelope) : await core.sendChatMessage({ toFriendId: friendId, text, replyToMsgId: sentReply?.msgId || '', replyText: sentReply?.text || '', clientMsgId: localId });
       const createdAt = res.createdAt || Date.now();
       lastAt = Math.max(lastAt, Number(createdAt || 0));
@@ -1514,6 +1559,9 @@ export const openTextChatModal = ({ friendId, name = 'Друг', core, openModal
   const close = () => {
     clearTimeout(timer);
     cleanupObserver?.disconnect?.();
+    void peerTransport?.close();
+    window.removeEventListener('online', onChatOnline);
+    document.removeEventListener('visibilitychange', onChatVisible);
     onActiveChatChange(null);
     ov.vfClose?.();
   };
@@ -1601,11 +1649,30 @@ export const openTextChatModal = ({ friendId, name = 'Друг', core, openModal
     if (!document.body.contains(ov)) {
       clearTimeout(timer);
       cleanupObserver?.disconnect?.();
+      void peerTransport?.close();
+      window.removeEventListener('online', onChatOnline);
+      document.removeEventListener('visibilitychange', onChatVisible);
       onActiveChatChange(null);
     }
   });
   cleanupObserver.observe(document.body, { childList: true, subtree: true });
-  onActiveChatChange({ friendId, pushIncomingMessage, scrollToMessage });
+  const onChatOnline = () => { if (navigator.onLine) void core.flushChatOutbox?.().catch(()=>null); };
+  const onChatVisible = () => { if (!document.hidden) { void core.flushChatOutbox?.().catch(()=>null); void load(); } };
+  window.addEventListener('online', onChatOnline);
+  document.addEventListener('visibilitychange', onChatVisible);
+  onActiveChatChange({ friendId, pushIncomingMessage, scrollToMessage, receiveEnvelope: envelope => {
+    if (!envelope || envelope.senderId !== friendId || envelope.friendId !== core.identity?.friendId) return false;
+    void core.decryptChatEnvelope(envelope).then(msg => { if (!msg) return; append(msg); lastAt=Math.max(lastAt,Number(msg.createdAt||0)); }).catch(()=>load());
+    return true;
+  } });
+  if (transportFactory) {
+    peerTransport = new ChatPeerTransport({ core, friendId, onState: state => { if (state === 'open') { clearTimeout(timer); void load(); } else scheduleLoad(); }, onEnvelope: envelope => {
+      if (envelope?.senderId !== friendId || envelope?.friendId !== core.identity?.friendId) return;
+      void core.decryptChatEnvelope(envelope).then(msg => { if (!msg) return; append(msg); lastAt=Math.max(lastAt,Number(msg.createdAt||0)); }).catch(()=>load());
+    } });
+    void core.flushChatOutbox?.().catch(()=>null);
+    void peerTransport.start().then(()=>peerTransport.connect()).catch(()=>scheduleLoad());
+  }
   load();
   scheduleLoad();
   setTimeout(() => {
@@ -1872,6 +1939,13 @@ const CORE_METHODS = [
   'sendChatMessage',
   'createChatEnvelope',
   'sendChatEnvelope',
+  'sendChatBatch',
+  'flushChatOutbox',
+  'enqueueChatEnvelope',
+  'registerChatPeer',
+  'sendChatPeerSignal',
+  'pollChatPeerSignals',
+  'ackChatPeerSignal',
   'decryptChatEnvelope',
   'reactChatMessage',
   'deleteChatMessage',
@@ -2194,6 +2268,33 @@ export class FriendsCore {
     const cryptoPack = await this.crypto.encryptPayload({ friendId: toFriendId, clientMsgId, kind: 'message', payload: { type: 'message', text: safe(text).slice(0, 1000), replyToMsgId: safe(replyToMsgId), replyText: safe(replyText).slice(0, 160), reactions: {} } });
     return { friendId: safe(toFriendId), senderId: safe(this.identity?.friendId), clientMsgId: cryptoPack.clientMsgId, createdAt: Date.now(), cryptoVersion: 2, crypto: cryptoPack };
   }
+  async registerChatPeer(peerId) { return this._req('chat_peer_register', { friendId: safe(peerId?.friendId), peerId: safe(peerId?.peerId) }); }
+  async sendChatPeerSignal({friendId,fromPeerId,type,data}={}) { return this._req('chat_peer_signal_send',{friendId:safe(friendId),fromPeerId:safe(fromPeerId),type:safe(type),data}); }
+  async pollChatPeerSignals({friendId,peerId}={}) { const r=await this._req('chat_peer_signal_poll',{friendId:safe(friendId),peerId:safe(peerId)}); return Array.isArray(r.messages)?r.messages:[]; }
+  async ackChatPeerSignal({friendId,peerId,seq}={}) { return this._req('chat_peer_signal_ack',{friendId:safe(friendId),peerId:safe(peerId),seq:safe(seq)}); }
+  async sendChatBatch(items = []) {
+    const normalized = (Array.isArray(items) ? items : []).slice(0, 20).map(item => ({ toFriendId: safe(item?.toFriendId), clientMsgId: safe(item?.clientMsgId || item?.crypto?.clientMsgId), crypto: item?.crypto }));
+    if (!normalized.length) return [];
+    const result = await this._req('chat_send_batch_v2', { items: normalized });
+    return Array.isArray(result.results) ? result.results : [];
+  }
+  async enqueueChatEnvelope(envelope) {
+    if (!globalThis.indexedDB) throw new Error('chat_outbox_unavailable');
+    const db = await new Promise((resolve,reject)=>{const r=indexedDB.open('vi3-chat-outbox-v2',1);r.onupgradeneeded=()=>{if(!r.result.objectStoreNames.contains('outbox'))r.result.createObjectStore('outbox',{keyPath:'key'});};r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
+    try { await new Promise((resolve,reject)=>{const tx=db.transaction('outbox','readwrite');tx.objectStore('outbox').put({key:`${safe(envelope.friendId)}:${safe(envelope.clientMsgId)}`,friendId:safe(envelope.friendId),clientMsgId:safe(envelope.clientMsgId),crypto:envelope.crypto,createdAt:Number(envelope.createdAt||Date.now())});tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);}); } finally { db.close(); }
+    clearTimeout(this._chatOutboxTimer);
+    this._chatOutboxTimer = setTimeout(() => this.flushChatOutbox().catch(() => null), 2500);
+    return true;
+  }
+  async flushChatOutbox() {
+    if (!globalThis.indexedDB) return [];
+    const db=await new Promise((resolve,reject)=>{const r=indexedDB.open('vi3-chat-outbox-v2',1);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
+    let rows;try{rows=await new Promise((resolve,reject)=>{const r=db.transaction('outbox').objectStore('outbox').getAll();r.onsuccess=()=>resolve(r.result||[]);r.onerror=()=>reject(r.error);});}finally{db.close();}
+    const results=[];for(let i=0;i<rows.length;i+=20){const batch=rows.slice(i,i+20);const part=await this.sendChatBatch(batch.map(x=>({toFriendId:x.friendId,clientMsgId:x.clientMsgId,crypto:x.crypto})));results.push(...part);}
+    const acked=new Set(results.filter(x=>x?.ok).map(x=>x.clientMsgId));
+    if(acked.size){const db2=await new Promise((resolve,reject)=>{const r=indexedDB.open('vi3-chat-outbox-v2',1);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});try{await new Promise((resolve,reject)=>{const tx=db2.transaction('outbox','readwrite'),store=tx.objectStore('outbox');for(const row of rows)if(acked.has(row.clientMsgId))store.delete(row.key);tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);});}finally{db2.close();}}
+    return results;
+  }
   async sendChatEnvelope(envelope) {
     const toFriendId = safe(envelope?.recipientId || envelope?.friendId);
     if (!envelope || envelope.senderId !== safe(this.identity?.friendId) || !toFriendId || !envelope.crypto) throw new Error('chat_envelope_sender_mismatch');
@@ -2243,10 +2344,10 @@ export class FriendsCore {
     const cryptoPack = await this.crypto.encryptPayload({ friendId, kind: 'tombstone', subjectMsgId: msgId, payload: { type: 'tombstone', deletedAt } });
     return this._req('chat_delete_v2', { friendId: safe(friendId), msgId: safe(msgId), expectedRevision: Number(message?.revision || 1), deletedAt, crypto: cryptoPack });
   }
-  async getChatMessages({ friendId, after = 0 } = {}) {
+  async getChatMessages({ friendId, after = 0, cursor = '' } = {}) {
     const result = await this._req('chat_poll', { friendId: safe(friendId), after: Number(after || 0) });
-    const items = Array.isArray(result.items) ? result.items : [];
-    return this.crypto.decryptMessages(items);
+    const items = await this.crypto.decryptMessages(Array.isArray(result.items) ? result.items : []);
+    return items;
   }
   async getChatMessage({ friendId, msgId } = {}) {
     const result = await this._req('chat_message_get', { friendId: safe(friendId), msgId: safe(msgId) });
@@ -2781,7 +2882,7 @@ const renderFriendsGuide = webPushEnabled => `
     </div>
   </section>
 `;
-export const mountFriendsUI = (root, core, { onGameInvite = null, onEnableWebPush = null, getUnread = null, getWebPushEnabled = null, onUnreadClick = null, onChatOpened = null, onVoiceOpened = null, onVoiceStateChange = null, onPrivateInviteStart = null, onPrivateInviteAccept = null, onRecoveryState = null, onRecoveryResume = null, onRecoveryInvite = null, onRecoveryAction = null, onPrivateInviteTerminal = null } = {}) => {
+export const mountFriendsUI = (root, core, { onGameInvite = null, onEnableWebPush = null, getUnread = null, getWebPushEnabled = null, onUnreadClick = null, onChatOpened = null, onVoiceOpened = null, onVoiceStateChange = null, onPrivateInviteStart = null, onPrivateInviteAccept = null, onRecoveryState = null, onRecoveryResume = null, onRecoveryInvite = null, onRecoveryAction = null, onPrivateInviteTerminal = null, chatTransportFactory = null } = {}) => {
   if (!root) return null;
   const el = document.createElement('section');
   el.className = 'vf-wrap';
@@ -3018,6 +3119,7 @@ export const mountFriendsUI = (root, core, { onGameInvite = null, onEnableWebPus
       openModal,
       toast,
       confirmAction: modal.confirm,
+      transportFactory: chatTransportFactory,
       onActiveChatChange: api => {
         activeChatApi = api;
       }
