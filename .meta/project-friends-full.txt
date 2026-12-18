@@ -57,7 +57,7 @@ vi3na1bita-friends/
 ├── styles.css
 └── voice-call-ui.js
 
-Сгенерировано: 2026-12-18 16:38:44 UTC
+Сгенерировано: 2026-12-18 20:35:57 UTC
 
 //=================================================
 // FILE: /.github/workflows/deploy.yml
@@ -1121,6 +1121,7 @@ export const openTextChatModal = ({ friendId, name = 'Друг', core, openModal
   let timer = 0;
   let loadBusy = false;
   let loadFails = 0;
+  let idleTicks = 0;
   let replyTo = null;
   let sendBusy = false;
   let cleanupObserver = null;
@@ -1347,6 +1348,10 @@ export const openTextChatModal = ({ friendId, name = 'Друг', core, openModal
   };
   const pushIncomingMessage = msg => {
     if (!msg || msg.fromFriendId !== friendId) return false;
+    if (msg.cryptoVersion === 2 && msg.crypto && core.decryptChatEnvelope) {
+      void core.decryptChatEnvelope({ ...msg, senderId: msg.senderId || msg.fromFriendId, friendId: msg.toFriendId || core.identity?.friendId }).then(decrypted => { if (!decrypted) return; append(decrypted); lastAt=Math.max(lastAt,Number(decrypted.createdAt||0),Number(decrypted.updatedAt||0)); log.scrollTop=log.scrollHeight; }).catch(()=>load());
+      return true;
+    }
     if (Number(msg.cryptoVersion || 0) === 2 && !msg.crypto) {
       load().catch(() => false);
       return true;
@@ -1387,11 +1392,10 @@ export const openTextChatModal = ({ friendId, name = 'Друг', core, openModal
       loadBusy = false;
     }
   };
-  let idleTicks = 0;
   const scheduleLoad = () => {
     clearTimeout(timer);
-    const base = idleTicks > 4 ? 30000 : 8000;
-    const delay = Math.min(45000, base + loadFails * 6000);
+    const base = idleTicks > 4 ? 120000 : 45000;
+    const delay = Math.min(300000, base * (2 ** Math.min(loadFails, 3)));
     timer = setTimeout(async () => {
       const got = await load();
       idleTicks = got === 'has-new' ? 0 : idleTicks + 1;
@@ -1406,7 +1410,8 @@ export const openTextChatModal = ({ friendId, name = 'Друг', core, openModal
     replyTo = null;
     renderReply();
     try {
-      const res = await core.sendChatMessage({ toFriendId: friendId, text, replyToMsgId: sentReply?.msgId || '', replyText: sentReply?.text || '', clientMsgId: localId });
+      const envelope = core.createChatEnvelope ? await core.createChatEnvelope({ toFriendId: friendId, text, replyToMsgId: sentReply?.msgId || '', replyText: sentReply?.text || '', clientMsgId: localId }) : null;
+      const res = envelope && core.sendChatEnvelope ? await core.sendChatEnvelope(envelope) : await core.sendChatMessage({ toFriendId: friendId, text, replyToMsgId: sentReply?.msgId || '', replyText: sentReply?.text || '', clientMsgId: localId });
       const createdAt = res.createdAt || Date.now();
       lastAt = Math.max(lastAt, Number(createdAt || 0));
       const realMsg = { ...localMsg, msgId: res.msgId || localId, createdAt, deliveredAt: res?.webPush?.sent > 0 ? createdAt : 0, cryptoVersion: 2, encrypted: true, localStatus: '' };
@@ -1865,6 +1870,9 @@ const CORE_METHODS = [
   'joinNearbyFriendCode',
   'sendPush',
   'sendChatMessage',
+  'createChatEnvelope',
+  'sendChatEnvelope',
+  'decryptChatEnvelope',
   'reactChatMessage',
   'deleteChatMessage',
   'getChatMessages',
@@ -1977,7 +1985,7 @@ import { traceFriends } from '../scripts/core/friends-diagnostics.js';
 // Data + identity + network для модуля Друзья. Без DOM.
 import { assertServerAvailable, registerServerBackoff } from '../scripts/core/social-session.js';
 import { meteredJsonFetch, recordSuppressedCloudAttempt } from '../scripts/core/cloud-usage-meter.js';
-import { FriendsCrypto } from './friends-crypto.js?v=9.6.31';
+import { FriendsCrypto } from './friends-crypto.js?v=9.6.31-hybrid-chat-1';
 const SIGNALING_URL = 'https://functions.yandexcloud.net/d4e2epg33mkshjoar6av';
 export const CHAT_E2EE_V2 = true;
 const safe = v => String(v == null ? '' : v).trim();
@@ -2182,9 +2190,20 @@ export class FriendsCore {
     const snapshot = await this.getFriendsSnapshot({ force });
     return Object.fromEntries(ids.map(id => [id, snapshot.presence[id] || { online: false }]));
   }
-  async sendChatMessage({ toFriendId, text, replyToMsgId = '', replyText = '', clientMsgId = '' }) {
+  async createChatEnvelope({ toFriendId, text, replyToMsgId = '', replyText = '', clientMsgId = '' }) {
     const cryptoPack = await this.crypto.encryptPayload({ friendId: toFriendId, clientMsgId, kind: 'message', payload: { type: 'message', text: safe(text).slice(0, 1000), replyToMsgId: safe(replyToMsgId), replyText: safe(replyText).slice(0, 160), reactions: {} } });
-    return this._req('chat_send_v2', { toFriendId: safe(toFriendId), clientMsgId: cryptoPack.clientMsgId, crypto: cryptoPack });
+    return { friendId: safe(toFriendId), senderId: safe(this.identity?.friendId), clientMsgId: cryptoPack.clientMsgId, createdAt: Date.now(), cryptoVersion: 2, crypto: cryptoPack };
+  }
+  async sendChatEnvelope(envelope) {
+    const toFriendId = safe(envelope?.recipientId || envelope?.friendId);
+    if (!envelope || envelope.senderId !== safe(this.identity?.friendId) || !toFriendId || !envelope.crypto) throw new Error('chat_envelope_sender_mismatch');
+    return this._req('chat_send_v2', { toFriendId, clientMsgId: safe(envelope.clientMsgId), crypto: envelope.crypto });
+  }
+  async decryptChatEnvelope(envelope) {
+    const senderId = safe(envelope?.senderId || envelope?.fromFriendId);
+    const recipientId = safe(envelope?.friendId || envelope?.toFriendId || this.identity?.friendId);
+    if (!envelope || senderId === safe(this.identity?.friendId) || recipientId !== safe(this.identity?.friendId) || !envelope.crypto) throw new Error('chat_envelope_invalid');
+    return this.crypto.decryptMessage({ msgId: safe(envelope.clientMsgId), clientMsgId: safe(envelope.clientMsgId), fromFriendId: senderId, toFriendId: recipientId, createdAt: Number(envelope.createdAt || Date.now()), cryptoVersion: 2, crypto: envelope.crypto });
   }
   async reactChatMessage({ friendId, msgId, emoji, message = null }) {
     if (Number(message?.cryptoVersion || 0) !== 2) {
@@ -2677,7 +2696,7 @@ import { openGameRecovery } from './game-recovery-ui.js?v=session-27';
 // UI поверх FriendsCore: список друзей + добавление (ссылка/код/QR/почта).
 import { getPlayableGames } from './games-registry.js?v=9.6.31';
 import { createFriendsModalAdapter } from './modal-adapter.js?v=9.6.31';
-import { openTextChatModal } from './chat-text-ui.js?v=9.6.31';
+import { openTextChatModal } from './chat-text-ui.js?v=9.6.31-hybrid-chat-1';
 import { openVoiceCallUi } from './voice-call-ui.js?v=9.6.31';
 const esc = v => String(v || '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' })[c]);
 const renderFeatureCards = () => `
