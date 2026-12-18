@@ -212,6 +212,33 @@ export class FriendsCore {
     const cryptoPack = await this.crypto.encryptPayload({ friendId: toFriendId, clientMsgId, kind: 'message', payload: { type: 'message', text: safe(text).slice(0, 1000), replyToMsgId: safe(replyToMsgId), replyText: safe(replyText).slice(0, 160), reactions: {} } });
     return { friendId: safe(toFriendId), senderId: safe(this.identity?.friendId), clientMsgId: cryptoPack.clientMsgId, createdAt: Date.now(), cryptoVersion: 2, crypto: cryptoPack };
   }
+  async registerChatPeer(peerId) { return this._req('chat_peer_register', { friendId: safe(peerId?.friendId), peerId: safe(peerId?.peerId) }); }
+  async sendChatPeerSignal({friendId,fromPeerId,type,data}={}) { return this._req('chat_peer_signal_send',{friendId:safe(friendId),fromPeerId:safe(fromPeerId),type:safe(type),data}); }
+  async pollChatPeerSignals({friendId,peerId}={}) { const r=await this._req('chat_peer_signal_poll',{friendId:safe(friendId),peerId:safe(peerId)}); return Array.isArray(r.messages)?r.messages:[]; }
+  async ackChatPeerSignal({friendId,peerId,seq}={}) { return this._req('chat_peer_signal_ack',{friendId:safe(friendId),peerId:safe(peerId),seq:safe(seq)}); }
+  async sendChatBatch(items = []) {
+    const normalized = (Array.isArray(items) ? items : []).slice(0, 20).map(item => ({ toFriendId: safe(item?.toFriendId), clientMsgId: safe(item?.clientMsgId || item?.crypto?.clientMsgId), crypto: item?.crypto }));
+    if (!normalized.length) return [];
+    const result = await this._req('chat_send_batch_v2', { items: normalized });
+    return Array.isArray(result.results) ? result.results : [];
+  }
+  async enqueueChatEnvelope(envelope) {
+    if (!globalThis.indexedDB) throw new Error('chat_outbox_unavailable');
+    const db = await new Promise((resolve,reject)=>{const r=indexedDB.open('vi3-chat-outbox-v2',1);r.onupgradeneeded=()=>{if(!r.result.objectStoreNames.contains('outbox'))r.result.createObjectStore('outbox',{keyPath:'key'});};r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
+    try { await new Promise((resolve,reject)=>{const tx=db.transaction('outbox','readwrite');tx.objectStore('outbox').put({key:`${safe(envelope.friendId)}:${safe(envelope.clientMsgId)}`,friendId:safe(envelope.friendId),clientMsgId:safe(envelope.clientMsgId),crypto:envelope.crypto,createdAt:Number(envelope.createdAt||Date.now())});tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);}); } finally { db.close(); }
+    clearTimeout(this._chatOutboxTimer);
+    this._chatOutboxTimer = setTimeout(() => this.flushChatOutbox().catch(() => null), 2500);
+    return true;
+  }
+  async flushChatOutbox() {
+    if (!globalThis.indexedDB) return [];
+    const db=await new Promise((resolve,reject)=>{const r=indexedDB.open('vi3-chat-outbox-v2',1);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
+    let rows;try{rows=await new Promise((resolve,reject)=>{const r=db.transaction('outbox').objectStore('outbox').getAll();r.onsuccess=()=>resolve(r.result||[]);r.onerror=()=>reject(r.error);});}finally{db.close();}
+    const results=[];for(let i=0;i<rows.length;i+=20){const batch=rows.slice(i,i+20);const part=await this.sendChatBatch(batch.map(x=>({toFriendId:x.friendId,clientMsgId:x.clientMsgId,crypto:x.crypto})));results.push(...part);}
+    const acked=new Set(results.filter(x=>x?.ok).map(x=>x.clientMsgId));
+    if(acked.size){const db2=await new Promise((resolve,reject)=>{const r=indexedDB.open('vi3-chat-outbox-v2',1);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});try{await new Promise((resolve,reject)=>{const tx=db2.transaction('outbox','readwrite'),store=tx.objectStore('outbox');for(const row of rows)if(acked.has(row.clientMsgId))store.delete(row.key);tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);});}finally{db2.close();}}
+    return results;
+  }
   async sendChatEnvelope(envelope) {
     const toFriendId = safe(envelope?.recipientId || envelope?.friendId);
     if (!envelope || envelope.senderId !== safe(this.identity?.friendId) || !toFriendId || !envelope.crypto) throw new Error('chat_envelope_sender_mismatch');
@@ -261,10 +288,10 @@ export class FriendsCore {
     const cryptoPack = await this.crypto.encryptPayload({ friendId, kind: 'tombstone', subjectMsgId: msgId, payload: { type: 'tombstone', deletedAt } });
     return this._req('chat_delete_v2', { friendId: safe(friendId), msgId: safe(msgId), expectedRevision: Number(message?.revision || 1), deletedAt, crypto: cryptoPack });
   }
-  async getChatMessages({ friendId, after = 0 } = {}) {
+  async getChatMessages({ friendId, after = 0, cursor = '' } = {}) {
     const result = await this._req('chat_poll', { friendId: safe(friendId), after: Number(after || 0) });
-    const items = Array.isArray(result.items) ? result.items : [];
-    return this.crypto.decryptMessages(items);
+    const items = await this.crypto.decryptMessages(Array.isArray(result.items) ? result.items : []);
+    return items;
   }
   async getChatMessage({ friendId, msgId } = {}) {
     const result = await this._req('chat_message_get', { friendId: safe(friendId), msgId: safe(msgId) });

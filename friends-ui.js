@@ -88,7 +88,7 @@ const renderFriendsGuide = webPushEnabled => `
     </div>
   </section>
 `;
-export const mountFriendsUI = (root, core, { onGameInvite = null, onEnableWebPush = null, getUnread = null, getWebPushEnabled = null, onUnreadClick = null, onChatOpened = null, onVoiceOpened = null, onVoiceStateChange = null, onPrivateInviteStart = null, onPrivateInviteAccept = null, onRecoveryState = null, onRecoveryResume = null, onRecoveryInvite = null, onRecoveryAction = null, onPrivateInviteTerminal = null } = {}) => {
+export const mountFriendsUI = (root, core, { onGameInvite = null, onEnableWebPush = null, getUnread = null, getWebPushEnabled = null, onUnreadClick = null, onChatOpened = null, onVoiceOpened = null, onVoiceStateChange = null, onPrivateInviteStart = null, onPrivateInviteAccept = null, onRecoveryState = null, onRecoveryResume = null, onRecoveryInvite = null, onRecoveryAction = null, onPrivateInviteTerminal = null, chatTransportFactory = null } = {}) => {
   if (!root) return null;
   const el = document.createElement('section');
   el.className = 'vf-wrap';
@@ -325,6 +325,7 @@ export const mountFriendsUI = (root, core, { onGameInvite = null, onEnableWebPus
       openModal,
       toast,
       confirmAction: modal.confirm,
+      transportFactory: chatTransportFactory,
       onActiveChatChange: api => {
         activeChatApi = api;
       }
