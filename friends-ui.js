@@ -1,10 +1,10 @@
 import { openGameRecovery } from './game-recovery-ui.js?v=session-27';
 // /Friends/friends-ui.js
 // UI поверх FriendsCore: список друзей + добавление (ссылка/код/QR/почта).
-import { getPlayableGames } from './games-registry.js?v=9.6.28';
-import { createFriendsModalAdapter } from './modal-adapter.js?v=9.6.28';
-import { openTextChatModal } from './chat-text-ui.js?v=9.6.28';
-import { openVoiceCallUi } from './voice-call-ui.js?v=9.6.28';
+import { getPlayableGames } from './games-registry.js?v=9.6.29';
+import { createFriendsModalAdapter } from './modal-adapter.js?v=9.6.29';
+import { openTextChatModal } from './chat-text-ui.js?v=9.6.29';
+import { openVoiceCallUi } from './voice-call-ui.js?v=9.6.29';
 const esc = v => String(v || '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' })[c]);
 const renderFeatureCards = () => `
   <div class="friends-feature-grid">
