@@ -3,7 +3,7 @@ import { traceFriends } from '../scripts/core/friends-diagnostics.js';
 // Data + identity + network для модуля Друзья. Без DOM.
 import { assertServerAvailable, registerServerBackoff } from '../scripts/core/social-session.js';
 import { meteredJsonFetch, recordSuppressedCloudAttempt } from '../scripts/core/cloud-usage-meter.js';
-import { FriendsCrypto } from './friends-crypto.js?v=9.6.31';
+import { FriendsCrypto } from './friends-crypto.js?v=9.6.31-hybrid-chat-1';
 const SIGNALING_URL = 'https://functions.yandexcloud.net/d4e2epg33mkshjoar6av';
 export const CHAT_E2EE_V2 = true;
 const safe = v => String(v == null ? '' : v).trim();
@@ -208,9 +208,20 @@ export class FriendsCore {
     const snapshot = await this.getFriendsSnapshot({ force });
     return Object.fromEntries(ids.map(id => [id, snapshot.presence[id] || { online: false }]));
   }
-  async sendChatMessage({ toFriendId, text, replyToMsgId = '', replyText = '', clientMsgId = '' }) {
+  async createChatEnvelope({ toFriendId, text, replyToMsgId = '', replyText = '', clientMsgId = '' }) {
     const cryptoPack = await this.crypto.encryptPayload({ friendId: toFriendId, clientMsgId, kind: 'message', payload: { type: 'message', text: safe(text).slice(0, 1000), replyToMsgId: safe(replyToMsgId), replyText: safe(replyText).slice(0, 160), reactions: {} } });
-    return this._req('chat_send_v2', { toFriendId: safe(toFriendId), clientMsgId: cryptoPack.clientMsgId, crypto: cryptoPack });
+    return { friendId: safe(toFriendId), senderId: safe(this.identity?.friendId), clientMsgId: cryptoPack.clientMsgId, createdAt: Date.now(), cryptoVersion: 2, crypto: cryptoPack };
+  }
+  async sendChatEnvelope(envelope) {
+    const toFriendId = safe(envelope?.recipientId || envelope?.friendId);
+    if (!envelope || envelope.senderId !== safe(this.identity?.friendId) || !toFriendId || !envelope.crypto) throw new Error('chat_envelope_sender_mismatch');
+    return this._req('chat_send_v2', { toFriendId, clientMsgId: safe(envelope.clientMsgId), crypto: envelope.crypto });
+  }
+  async decryptChatEnvelope(envelope) {
+    const senderId = safe(envelope?.senderId || envelope?.fromFriendId);
+    const recipientId = safe(envelope?.friendId || envelope?.toFriendId || this.identity?.friendId);
+    if (!envelope || senderId === safe(this.identity?.friendId) || recipientId !== safe(this.identity?.friendId) || !envelope.crypto) throw new Error('chat_envelope_invalid');
+    return this.crypto.decryptMessage({ msgId: safe(envelope.clientMsgId), clientMsgId: safe(envelope.clientMsgId), fromFriendId: senderId, toFriendId: recipientId, createdAt: Number(envelope.createdAt || Date.now()), cryptoVersion: 2, crypto: envelope.crypto });
   }
   async reactChatMessage({ friendId, msgId, emoji, message = null }) {
     if (Number(message?.cryptoVersion || 0) !== 2) {

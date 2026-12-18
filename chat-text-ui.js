@@ -19,6 +19,7 @@ export const openTextChatModal = ({ friendId, name = 'Друг', core, openModal
   let timer = 0;
   let loadBusy = false;
   let loadFails = 0;
+  let idleTicks = 0;
   let replyTo = null;
   let sendBusy = false;
   let cleanupObserver = null;
@@ -245,6 +246,10 @@ export const openTextChatModal = ({ friendId, name = 'Друг', core, openModal
   };
   const pushIncomingMessage = msg => {
     if (!msg || msg.fromFriendId !== friendId) return false;
+    if (msg.cryptoVersion === 2 && msg.crypto && core.decryptChatEnvelope) {
+      void core.decryptChatEnvelope({ ...msg, senderId: msg.senderId || msg.fromFriendId, friendId: msg.toFriendId || core.identity?.friendId }).then(decrypted => { if (!decrypted) return; append(decrypted); lastAt=Math.max(lastAt,Number(decrypted.createdAt||0),Number(decrypted.updatedAt||0)); log.scrollTop=log.scrollHeight; }).catch(()=>load());
+      return true;
+    }
     if (Number(msg.cryptoVersion || 0) === 2 && !msg.crypto) {
       load().catch(() => false);
       return true;
@@ -285,11 +290,10 @@ export const openTextChatModal = ({ friendId, name = 'Друг', core, openModal
       loadBusy = false;
     }
   };
-  let idleTicks = 0;
   const scheduleLoad = () => {
     clearTimeout(timer);
-    const base = idleTicks > 4 ? 30000 : 8000;
-    const delay = Math.min(45000, base + loadFails * 6000);
+    const base = idleTicks > 4 ? 120000 : 45000;
+    const delay = Math.min(300000, base * (2 ** Math.min(loadFails, 3)));
     timer = setTimeout(async () => {
       const got = await load();
       idleTicks = got === 'has-new' ? 0 : idleTicks + 1;
@@ -304,7 +308,8 @@ export const openTextChatModal = ({ friendId, name = 'Друг', core, openModal
     replyTo = null;
     renderReply();
     try {
-      const res = await core.sendChatMessage({ toFriendId: friendId, text, replyToMsgId: sentReply?.msgId || '', replyText: sentReply?.text || '', clientMsgId: localId });
+      const envelope = core.createChatEnvelope ? await core.createChatEnvelope({ toFriendId: friendId, text, replyToMsgId: sentReply?.msgId || '', replyText: sentReply?.text || '', clientMsgId: localId }) : null;
+      const res = envelope && core.sendChatEnvelope ? await core.sendChatEnvelope(envelope) : await core.sendChatMessage({ toFriendId: friendId, text, replyToMsgId: sentReply?.msgId || '', replyText: sentReply?.text || '', clientMsgId: localId });
       const createdAt = res.createdAt || Date.now();
       lastAt = Math.max(lastAt, Number(createdAt || 0));
       const realMsg = { ...localMsg, msgId: res.msgId || localId, createdAt, deliveredAt: res?.webPush?.sent > 0 ? createdAt : 0, cryptoVersion: 2, encrypted: true, localStatus: '' };

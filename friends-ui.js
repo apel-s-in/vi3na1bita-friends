@@ -3,7 +3,7 @@ import { openGameRecovery } from './game-recovery-ui.js?v=session-27';
 // UI поверх FriendsCore: список друзей + добавление (ссылка/код/QR/почта).
 import { getPlayableGames } from './games-registry.js?v=9.6.31';
 import { createFriendsModalAdapter } from './modal-adapter.js?v=9.6.31';
-import { openTextChatModal } from './chat-text-ui.js?v=9.6.31';
+import { openTextChatModal } from './chat-text-ui.js?v=9.6.31-hybrid-chat-1';
 import { openVoiceCallUi } from './voice-call-ui.js?v=9.6.31';
 const esc = v => String(v || '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' })[c]);
 const renderFeatureCards = () => `
