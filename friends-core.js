@@ -385,8 +385,8 @@ export class FriendsCore {
     if(!d.task){
       clearTimeout(d.timer);d.timer=0;
       d.task=(async()=>{
-        const full=forceFull||!d.full||Date.now()-d.full>=300000;
-        const res=await this._req('chat_poll',{friendId:id,snapshot:true,after:0,forceFull:full,...(full?{}:d.known)});
+        const full=forceFull||!d.full||Date.now()-d.full>=900000;
+        const res=await this._req('chat_poll',{friendId:id,snapshot:false,after:0,forceFull:full,...(full?{}:d.known)});
         if(this._dialogs.get(id)!==d||owner!==this.identity?.friendId)throw new Error('friends_identity_changed');
         const rows=res.notModified?this._liveRows(d):await this.crypto.decryptMessages(res.items||[]);
         if(this._dialogs.get(id)!==d||owner!==this.identity?.friendId)throw new Error('friends_identity_changed');
