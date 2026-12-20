@@ -389,13 +389,16 @@ export class FriendsCore {
       clearTimeout(d.timer);d.timer=0;
       d.task=(async()=>{
         const full=forceFull||!d.full||Date.now()-d.full>=900000;
+        const generation=d.generation||0;
         const syncStartedAt=performance.now();
         const syncTrigger=forceFull?'recovery':!d.full?'initial':d.dirty?'direct':'timer';
         traceFriends('chat_sync_start',{action:'chat_poll',source:'chat_manager',trigger:syncTrigger,mode:full?'initial':'revision'});
         const res=await this._req('chat_poll',{friendId:id,snapshot:false,after:0,forceFull:full,...(full?{}:d.known)});
         if(this._dialogs.get(id)!==d||owner!==this.identity?.friendId)throw new Error('friends_identity_changed');
+        if((d.generation||0)!==generation)return;
         const rows=res.notModified?this._liveRows(d):await this.crypto.decryptMessages(res.items||[]);
         if(this._dialogs.get(id)!==d||owner!==this.identity?.friendId)throw new Error('friends_identity_changed');
+        if((d.generation||0)!==generation)return;
         const changed=!res.notModified||rows.length!==d.rows.length;
         if(!res.notModified){
           d.days=res.retentionDays||30; d.delta=res.serverNow?res.serverNow-Date.now():0;
@@ -407,6 +410,7 @@ export class FriendsCore {
         if(changed)for(const view of d.views){try{view(this._liveRows(d));}catch(e){console.warn('chat_view_error',e.name);}}
       })().catch(err=>{
         d.failures=(d.failures||0)+1;
+        traceFriends('chat_sync_error',{action:'chat_poll',source:'chat_manager',trigger:syncTrigger,mode:full?'initial':'revision',durationMs:performance.now()-syncStartedAt,code:err?.message||''});
         if(/friendship_required|player_not_registered/.test(err.message)){d.rows=[];d.known={};d.full=0;for(const view of d.views)view([]);}
         throw err;
       }).finally(()=>{
@@ -462,6 +466,7 @@ export class FriendsCore {
     const result=await this._req('chat_clear', { friendId:id });
     const d=this._dialogs.get(id);
     if(d){
+      d.generation=(d.generation||0)+1;
       d.rows=[];d.known={};d.full=0;d.at=Date.now();d.empty=0;
       for(const view of d.views){try{view([]);}catch(e){console.warn('chat_view_error',e.name);}}
       this.wakeChat(id,800);
@@ -480,6 +485,7 @@ export class FriendsCore {
     const result=await this._req('chat_purge_both', { friendId:id });
     const d=this._dialogs.get(id);
     if(d){
+      d.generation=(d.generation||0)+1;
       d.rows=[];d.known={};d.full=0;d.at=Date.now();d.empty=0;
       for(const view of d.views){try{view([]);}catch(e){console.warn('chat_view_error',e.name);}}
       this.wakeChat(id,800);
