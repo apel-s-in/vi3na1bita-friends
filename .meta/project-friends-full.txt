@@ -58,7 +58,7 @@ vi3na1bita-friends/
 ├── styles.css
 └── voice-call-ui.js
 
-Сгенерировано: 2026-12-20 15:22:52 UTC
+Сгенерировано: 2026-12-20 15:59:35 UTC
 
 //=================================================
 // FILE: /.github/workflows/deploy.yml
@@ -2227,6 +2227,7 @@ export class FriendsCore {
     if(!this.isReady()||senderId!==this.identity.friendId||!friendId||!clientMsgId||!crypto) throw new Error('chat_envelope_invalid');
     const key=JSON.stringify([senderId,friendId,clientMsgId]);
     await this._outbox('readwrite',store=>store.put({key,senderId,friendId,clientMsgId,crypto,createdAt}));
+    traceFriends('outbox_enqueue',{action:'chat_outbox',source:'friends_core',trigger:'enqueue',mode:'queued'});
     this._scheduleOutbox(500);
     return true;
   }
@@ -2249,11 +2250,13 @@ export class FriendsCore {
           if(x.senderId)return x.senderId===owner;
           try {return JSON.parse(atob(x.crypto.aad.replace(/-/g,'+').replace(/_/g,'/'))).fromFriendId===owner;}catch{return false;}
         }).sort((a,b)=>a.createdAt-b.createdAt);
+        traceFriends('outbox_flush_start',{action:'chat_outbox',source:'friends_core',trigger:'timer',mode:'flush',queueCount:rows.length});
         for(let i=0;i<rows.length;i+=20){
           if(owner!==this.identity?.friendId)throw new Error('friends_identity_changed');
           const batch=rows.slice(i,i+20);
           const reply=await this.sendChatBatch(batch.map(x=>({toFriendId:x.friendId,crypto:x.crypto,clientMsgId:x.clientMsgId})));
           const ack=batch.filter((x,k)=>reply[k]?.ok&&reply[k].msgId&&reply[k].clientMsgId===x.clientMsgId);
+          traceFriends('outbox_batch_end',{action:'chat_send_batch_v2',source:'friends_core',trigger:'timer',mode:ack.length===batch.length?'ack':'error',batchSize:batch.length,items:ack.length});
           if(ack.length)await this._outbox('readwrite',s=>{for(const x of ack)s.delete(x.key);});
           if(owner!==this.identity?.friendId)throw new Error('friends_identity_changed');
           results.push(...reply);
@@ -2263,7 +2266,7 @@ export class FriendsCore {
       }while(this._again);
       return results;
     })();
-    try{return await this._flushing;}catch(error){this._scheduleOutbox(30000);throw error;}
+    try{return await this._flushing;}catch(error){traceFriends('outbox_flush_error',{action:'chat_outbox',source:'friends_core',trigger:'timer',mode:'error',code:error?.message||''});this._scheduleOutbox(30000);throw error;}
     finally{this._flushing=null;}
   }
   async sendChatEnvelope(envelope) {
@@ -2541,17 +2544,23 @@ export class FriendsCore {
   async getPushes() {
     const device = await this.crypto.ensureDevice();
     const full=this._pushDevice!==device.deviceId||Date.now()-(this._pushFull||0)>=300000;
+    const startedAt=performance.now();
+    traceFriends('push_inbox_sync_start',{action:'push_poll',source:'friends_core',trigger:'timer',mode:full?'initial':this._inboxRevision?'revision':'recovery'});
     const res=await this._req('push_poll',{deviceId:device.deviceId,knownRev:full?'':this._inboxRevision});
     if(full)this._pushFull=Date.now();
     this._pushDevice=device.deviceId;
     this._inboxRevision=res.items?.length?'':safe(res.rev);
-    return res?.notModified ? [] : (Array.isArray(res.items) ? res.items : []);
+    const items=Array.isArray(res.items)?res.items:[];
+    traceFriends('push_inbox_sync_end',{action:'push_poll',source:'friends_core',trigger:'timer',mode:res.notModified?'not_modified':items.length?'snapshot':'revision',durationMs:performance.now()-startedAt,items:items.length,notModified:res.notModified===true});
+    return res?.notModified ? [] : items;
   }
   async ackPushes(pushIds = []) {
     const ids = [...new Set((Array.isArray(pushIds) ? pushIds : [pushIds]).map(safe).filter(Boolean))].slice(0, 100);
     if (!ids.length) return { ok: true, acked: 0 };
     const device = await this.crypto.ensureDevice();
-    return this._req('push_ack', { deviceId: device.deviceId, pushIds: ids });
+    const result=await this._req('push_ack', { deviceId: device.deviceId, pushIds: ids });
+    traceFriends('push_inbox_ack',{action:'push_ack',source:'friends_core',trigger:'push',mode:'ack',items:Math.min(ids.length,Number(result?.acked)||0)});
+    return result;
   }
   async getProfile(targetId) {
     const id = safe(targetId);
