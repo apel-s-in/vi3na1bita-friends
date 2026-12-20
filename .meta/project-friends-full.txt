@@ -58,7 +58,7 @@ vi3na1bita-friends/
 ├── styles.css
 └── voice-call-ui.js
 
-Сгенерировано: 2026-12-20 16:03:32 UTC
+Сгенерировано: 2026-12-20 21:30:07 UTC
 
 //=================================================
 // FILE: /.github/workflows/deploy.yml
@@ -2431,8 +2431,15 @@ export class FriendsCore {
     return this.crypto.setSafetyVerified(friendId, safety);
   }
   async clearChat(friendId) {
-    this.wakeChat(friendId,800);
-    return this._req('chat_clear', { friendId: safe(friendId) });
+    const id=safe(friendId);
+    const result=await this._req('chat_clear', { friendId:id });
+    const d=this._dialogs.get(id);
+    if(d){
+      d.rows=[];d.known={};d.full=0;d.at=Date.now();d.empty=0;
+      for(const view of d.views){try{view([]);}catch(e){console.warn('chat_view_error',e.name);}}
+      this.wakeChat(id,800);
+    }
+    return result;
   }
   async getChatSettings(friendId) {
     const res = await this._req('chat_settings_get', { friendId: safe(friendId) });
@@ -2442,7 +2449,15 @@ export class FriendsCore {
     return this._req('chat_settings_set', { friendId: safe(friendId), retentionDays: Number(retentionDays) });
   }
   async purgeChatForBoth(friendId) {
-    return this._req('chat_purge_both', { friendId: safe(friendId) });
+    const id=safe(friendId);
+    const result=await this._req('chat_purge_both', { friendId:id });
+    const d=this._dialogs.get(id);
+    if(d){
+      d.rows=[];d.known={};d.full=0;d.at=Date.now();d.empty=0;
+      for(const view of d.views){try{view([]);}catch(e){console.warn('chat_view_error',e.name);}}
+      this.wakeChat(id,800);
+    }
+    return result;
   }
   async markChatDelivered(args){return this._queueReceipt(args,false);}
   async markChatRead(args){return this._queueReceipt(args,true);}
