@@ -58,7 +58,7 @@ vi3na1bita-friends/
 ├── styles.css
 └── voice-call-ui.js
 
-Сгенерировано: 2026-12-20 14:00:23 UTC
+Сгенерировано: 2026-12-20 15:20:19 UTC
 
 //=================================================
 // FILE: /.github/workflows/deploy.yml
@@ -2359,6 +2359,9 @@ export class FriendsCore {
       clearTimeout(d.timer);d.timer=0;
       d.task=(async()=>{
         const full=forceFull||!d.full||Date.now()-d.full>=900000;
+        const syncStartedAt=performance.now();
+        const syncTrigger=forceFull?'recovery':!d.full?'initial':d.dirty?'direct':'timer';
+        traceFriends('chat_sync_start',{action:'chat_poll',source:'chat_manager',trigger:syncTrigger,mode:full?'initial':'revision'});
         const res=await this._req('chat_poll',{friendId:id,snapshot:false,after:0,forceFull:full,...(full?{}:d.known)});
         if(this._dialogs.get(id)!==d||owner!==this.identity?.friendId)throw new Error('friends_identity_changed');
         const rows=res.notModified?this._liveRows(d):await this.crypto.decryptMessages(res.items||[]);
@@ -2370,6 +2373,7 @@ export class FriendsCore {
           if(full)d.full=Date.now();
         }
         d.rows=rows;d.at=Date.now();d.empty=changed?0:d.empty+1;d.failures=0;
+        traceFriends('chat_sync_end',{action:'chat_poll',source:'chat_manager',trigger:syncTrigger,mode:res.notModified?'not_modified':full?'snapshot':'revision',durationMs:performance.now()-syncStartedAt,items:rows.length});
         if(changed)for(const view of d.views){try{view(this._liveRows(d));}catch(e){console.warn('chat_view_error',e.name);}}
       })().catch(err=>{
         d.failures=(d.failures||0)+1;
