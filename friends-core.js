@@ -224,7 +224,9 @@ export class FriendsCore {
     return (await this.getFriendsSnapshot({ force })).items;
   }
   async heartbeat({ gameId = '', roomId = '' } = {}) {
-    return this._req('presence_heartbeat', { deviceId: this.identity.deviceStableId || 'web', gameId: safe(gameId), roomId: safe(roomId) });
+    // Сервер подавляет push по чату и приглашениям, пока приложение открыто на экране.
+    const foreground = typeof document === 'undefined' ? false : document.visibilityState !== 'hidden';
+    return this._req('presence_heartbeat', { deviceId: this.identity.deviceStableId || 'web', gameId: safe(gameId), roomId: safe(roomId), foreground });
   }
   async getPresence(friendIds = [], { force = false } = {}) {
     const ids = [...new Set(friendIds.map(safe).filter(Boolean))].slice(0, 50);
@@ -359,6 +361,9 @@ export class FriendsCore {
     const cryptoPack = await this.crypto.encryptPayload({ friendId, kind: 'tombstone', subjectMsgId: msgId, payload: { type: 'tombstone', deletedAt } });
     return this._req('chat_delete_v2', { friendId: safe(friendId), msgId: safe(msgId), expectedRevision: Number(message?.revision || 1), deletedAt, crypto: cryptoPack });
   }
+  // Адаптивный темп опроса открытого видимого чата: горячее окно 1 мин, затем 10 с, 30 с и 2 мин.
+  // Любая активность (ввод, отправка, новое сообщение, возврат на вкладку) снова включает горячее окно.
+  static _pollDelay(idleMs){ if(idleMs<60000)return 2000; if(idleMs<180000)return 10000; if(idleMs<300000)return 30000; return 120000; }
   _dialog(id){
     if(!this._dialogs.has(id))this._dialogs.set(id,{id,views:new Set(),rows:[],empty:0,full:0,at:0,active:Date.now()});
     return this._dialogs.get(id);
@@ -453,7 +458,7 @@ export class FriendsCore {
           else if(res.more){d.knownMsgRev='';d.knownRcptRev='';d.knownPrefRev='';d.dirty=true;}
           else if(full||res.snapshot)d.full=Date.now();
         }
-        d.at=Date.now();d.empty=changed?0:d.empty+1;if(!d.cryptoBackoff)d.failures=0;d.cryptoBackoff=false;
+        d.at=Date.now();d.empty=changed?0:d.empty+1;if(!d.cryptoBackoff)d.failures=0;d.cryptoBackoff=false;if(changed)d.active=Date.now();
         traceFriends('chat_sync_end',{action:'chat_sync',source:'chat_manager',trigger:syncTrigger,mode:res.notModified?'not_modified':res.snapshot?'snapshot':'delta',durationMs:performance.now()-syncStartedAt,items:changed?d.rows.length:0});
         if(changed)for(const view of d.views){try{view(this._liveRows(d));}catch(e){console.warn('chat_view_error',e.name);}}
       })().catch(err=>{
@@ -465,7 +470,7 @@ export class FriendsCore {
         d.task=null;
         const visible=typeof document==='undefined'||!document.hidden;
         const active=!!d.views.size&&visible;
-        const wait=d.failures?Math.min(120000,15000*2**d.failures):d.dirty?150:(active?(d.snapshotNoCursor?10000:2000):0);
+        const wait=d.failures?Math.min(120000,15000*2**d.failures):d.dirty?150:(active?(d.snapshotNoCursor?10000:FriendsCore._pollDelay(Date.now()-(d.active||Date.now()))):0);
         d.dirty=false;
         if(active)this._armChat(d,wait);
         if(!d.views.size&&this._dialogs.get(id)===d)this._dialogs.delete(id);
