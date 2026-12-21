@@ -363,7 +363,7 @@ export class FriendsCore {
   }
   // Адаптивный темп опроса открытого видимого чата: горячее окно 1 мин, затем 10 с, 30 с и 2 мин.
   // Любая активность (ввод, отправка, новое сообщение, возврат на вкладку) снова включает горячее окно.
-  static _pollDelay(idleMs){ if(idleMs<60000)return 2000; if(idleMs<180000)return 10000; if(idleMs<300000)return 30000; return 120000; }
+  static _pollDelay(idleMs){ if(idleMs<60000)return 4000; if(idleMs<180000)return 15000; if(idleMs<300000)return 30000; return 120000; }
   _dialog(id){
     if(!this._dialogs.has(id))this._dialogs.set(id,{id,views:new Set(),rows:[],empty:0,full:0,at:0,active:Date.now()});
     return this._dialogs.get(id);
@@ -470,7 +470,11 @@ export class FriendsCore {
         d.task=null;
         const visible=typeof document==='undefined'||!document.hidden;
         const active=!!d.views.size&&visible;
-        const wait=d.failures?Math.min(120000,15000*2**d.failures):d.dirty?150:(active?(d.snapshotNoCursor?10000:FriendsCore._pollDelay(Date.now()-(d.active||Date.now()))):0);
+        // Пустые опросы (notModified) отодвигаются: каждый chat_sync — отдельные YDB-запросы,
+        // а в отчётах 8 из 10 таких вызовов приходят без единого нового сообщения.
+        const baseWait=d.snapshotNoCursor?10000:FriendsCore._pollDelay(Date.now()-(d.active||Date.now()));
+        const adaptiveWait=d.empty>=4?Math.min(20000,baseWait*3):d.empty>=2?Math.min(15000,baseWait*2):baseWait;
+        const wait=d.failures?Math.min(120000,15000*2**d.failures):d.dirty?150:(active?adaptiveWait:0);
         d.dirty=false;
         if(active)this._armChat(d,wait);
         if(!d.views.size&&this._dialogs.get(id)===d)this._dialogs.delete(id);
