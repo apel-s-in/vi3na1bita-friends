@@ -3,7 +3,7 @@ import { traceFriends } from '../scripts/core/friends-diagnostics.js';
 // Data + identity + network для модуля Друзья. Без DOM.
 import { assertServerAvailable, registerServerBackoff } from '../scripts/core/social-session.js';
 import { meteredJsonFetch, recordSuppressedCloudAttempt } from '../scripts/core/cloud-usage-meter.js';
-import { FriendsCrypto } from './friends-crypto.js?v=9.6.50';
+import { FriendsCrypto } from './friends-crypto.js?v=9.6.51';
 const SIGNALING_URL = 'https://functions.yandexcloud.net/d4e2epg33mkshjoar6av';
 export const CHAT_E2EE_V2 = true;
 const safe = v => String(v == null ? '' : v).trim();
@@ -415,6 +415,7 @@ export class FriendsCore {
         if(this._dialogs.get(id)!==d||owner!==this.identity?.friendId)throw new Error('friends_identity_changed');
         if((d.generation||0)!==generation)return;
         let changed=false;
+        d.snapshotNoCursor=false;
         if(res.notModified){
           d.knownMsgRev=res.msgRev||d.knownMsgRev||''; d.knownRcptRev=res.rcptRev||d.knownRcptRev||''; d.knownPrefRev=res.prefRev||d.knownPrefRev||'';
           if(res.cursor)d.cursor=res.cursor;
@@ -447,6 +448,7 @@ export class FriendsCore {
           d.cutoff=cutoff;
           d.cursor=res.cursor||d.cursor||'';
           d.knownMsgRev=res.msgRev||''; d.knownRcptRev=res.rcptRev||''; d.knownPrefRev=res.prefRev||'';
+          d.snapshotNoCursor=res.snapshot===true&&!res.cursor;
           if(incoming.some(m=>m.decryptFailed)){d.cursor='';d.full=0;d.failures=2;d.cryptoBackoff=true;}
           else if(res.more){d.knownMsgRev='';d.knownRcptRev='';d.knownPrefRev='';d.dirty=true;}
           else if(full||res.snapshot)d.full=Date.now();
@@ -463,7 +465,7 @@ export class FriendsCore {
         d.task=null;
         const visible=typeof document==='undefined'||!document.hidden;
         const active=!!d.views.size&&visible;
-        const wait=d.failures?Math.min(120000,15000*2**d.failures):d.dirty?150:(active?2000:0);
+        const wait=d.failures?Math.min(120000,15000*2**d.failures):d.dirty?150:(active?(d.snapshotNoCursor?10000:2000):0);
         d.dirty=false;
         if(active)this._armChat(d,wait);
         if(!d.views.size&&this._dialogs.get(id)===d)this._dialogs.delete(id);

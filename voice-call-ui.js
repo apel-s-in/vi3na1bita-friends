@@ -1,5 +1,5 @@
 // /Friends/voice-call-ui.js
-import { probeDirectVoice } from './voice-direct-probe.js?v=9.6.48';
+import { probeDirectVoice } from './voice-direct-probe.js?v=9.6.51';
 // Голосовой звонок (WebRTC) вынесен из friends-ui.js 1:1, без изменения логики.
 const esc = v => String(v || '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' })[c]);
 const fmtChatTime = ts => {
