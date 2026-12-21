@@ -48,6 +48,20 @@ export class FriendsCore {
     this._inboxRevision = '';
     this.chatE2eeV2 = CHAT_E2EE_V2;
     this.crypto = new FriendsCrypto({ request: (action, data) => this._req(action, data) });
+    if (typeof document !== 'undefined') {
+      if (!FriendsCore._visibilityHandler) {
+        FriendsCore._visibilityHandler = () => {
+          if (document.hidden) return;
+          for (const core of FriendsCore._instances || []) core._resumeVisibleChats();
+        };
+        document.addEventListener('visibilitychange', FriendsCore._visibilityHandler);
+      }
+      (FriendsCore._instances || (FriendsCore._instances = new Set())).add(this);
+    }
+  }
+  _resumeVisibleChats() {
+    if (!this.isReady() || typeof document === 'undefined' || document.hidden) return;
+    for (const d of this._dialogs.values()) if (d.views.size && !d.task) this.wakeChat(d.id, 0);
   }
   // Identity приходит только от основного приложения.
   setIdentity(identity = {}) {
@@ -287,7 +301,7 @@ export class FriendsCore {
           if(ack.length)await this._outbox('readwrite',s=>{for(const x of ack)s.delete(x.key);});
           if(owner!==this.identity?.friendId)throw new Error('friends_identity_changed');
           results.push(...reply);
-          for(const id of new Set(ack.map(x=>x.friendId)))this.wakeChat(id,600);
+          for(const id of new Set(ack.map(x=>x.friendId)))this.wakeChat(id,0);
           if(ack.length<batch.length){this._scheduleOutbox(60000);return results;}
         }
       }while(this._again);
@@ -372,12 +386,14 @@ export class FriendsCore {
   }
   _armChat(d,delay){
     if(!d.views.size||this._dialogs.get(d.id)!==d)return;
+    if(typeof document!=='undefined'&&document.hidden){clearTimeout(d.timer);d.timer=0;d.due=0;return;}
     const due=Date.now()+delay;
     if(d.timer&&d.due<=due)return;
     clearTimeout(d.timer); d.due=due;
     d.timer=setTimeout(()=>{
       d.timer=0;
-      if(Date.now()-d.active>=300000)return;
+      if(typeof document!=='undefined'&&document.hidden)return;
+      if(!d.views.size||this._dialogs.get(d.id)!==d)return;
       this.getChatMessages({friendId:d.id}).catch(()=>{});
     },delay);
   }
@@ -387,36 +403,69 @@ export class FriendsCore {
     if(cached && d.at && !forceFull)return this._liveRows(d);
     if(!d.task){
       clearTimeout(d.timer);d.timer=0;
+      const syncStartedAt=performance.now();
+      const syncTrigger=forceFull?'recovery':!d.cursor?'initial':d.dirty?'direct':'timer';
+      const full=forceFull||!d.cursor||Date.now()-(d.full||0)>=900000;
       d.task=(async()=>{
-        const full=forceFull||!d.full||Date.now()-d.full>=900000;
         const generation=d.generation||0;
-        const syncStartedAt=performance.now();
-        const syncTrigger=forceFull?'recovery':!d.full?'initial':d.dirty?'direct':'timer';
-        traceFriends('chat_sync_start',{action:'chat_poll',source:'chat_manager',trigger:syncTrigger,mode:full?'initial':'revision'});
-        const res=await this._req('chat_poll',{friendId:id,snapshot:false,after:0,forceFull:full,...(full?{}:d.known)});
+        traceFriends('chat_sync_start',{action:'chat_sync',source:'chat_manager',trigger:syncTrigger,mode:full?'snapshot':'delta'});
+        const res=await this._req('chat_sync',full
+          ?{friendId:id,snapshot:true}
+          :{friendId:id,cursor:d.cursor||'',knownMsgRev:d.knownMsgRev||'',knownRcptRev:d.knownRcptRev||'',knownPrefRev:d.knownPrefRev||''});
         if(this._dialogs.get(id)!==d||owner!==this.identity?.friendId)throw new Error('friends_identity_changed');
         if((d.generation||0)!==generation)return;
-        const rows=res.notModified?this._liveRows(d):await this.crypto.decryptMessages(res.items||[]);
-        if(this._dialogs.get(id)!==d||owner!==this.identity?.friendId)throw new Error('friends_identity_changed');
-        if((d.generation||0)!==generation)return;
-        const changed=!res.notModified||rows.length!==d.rows.length;
-        if(!res.notModified){
-          d.days=res.retentionDays||30; d.delta=res.serverNow?res.serverNow-Date.now():0;
-          d.known=rows.some(m=>m.decryptFailed)?{}:{knownMsgRev:res.msgRev,knownRcptRev:res.rcptRev,knownPrefRev:res.prefRev};
-          if(full)d.full=Date.now();
+        let changed=false;
+        if(res.notModified){
+          d.knownMsgRev=res.msgRev||d.knownMsgRev||''; d.knownRcptRev=res.rcptRev||d.knownRcptRev||''; d.knownPrefRev=res.prefRev||d.knownPrefRev||'';
+          if(res.cursor)d.cursor=res.cursor;
+          const cutoff=Number(res.cutoff||0);
+          if(cutoff&&cutoff!==d.cutoff){
+            d.cutoff=cutoff; d.days=res.retentionDays||d.days;
+            const kept=d.rows.filter(m=>Number(m.createdAt||0)>=cutoff);
+            if(kept.length!==d.rows.length){d.rows=kept;changed=true;}
+          }
         }
-        d.rows=rows;d.at=Date.now();d.empty=changed?0:d.empty+1;d.failures=0;
-        traceFriends('chat_sync_end',{action:'chat_poll',source:'chat_manager',trigger:syncTrigger,mode:res.notModified?'not_modified':full?'snapshot':'revision',durationMs:performance.now()-syncStartedAt,items:rows.length});
+        if(!res.notModified){
+          const incoming=await this.crypto.decryptMessages(res.items||[]);
+          if(this._dialogs.get(id)!==d||owner!==this.identity?.friendId)throw new Error('friends_identity_changed');
+          if((d.generation||0)!==generation)return;
+          d.days=res.retentionDays||30; d.delta=res.serverNow?res.serverNow-Date.now():0;
+          const receipts=new Map((res.receipts||[]).map(r=>[r.msgId,r]));
+          const merged=new Map((res.snapshot?[]:d.rows).map(m=>[m.msgId,m]));
+          for(const m of incoming){
+            const prev=merged.get(m.msgId);
+            if(!prev||Number(m.revision||1)>=Number(prev.revision||1))merged.set(m.msgId,m);
+          }
+          for(const [msgId,r] of receipts){
+            const m=merged.get(msgId);
+            if(m)merged.set(msgId,{...m,deliveredAt:Math.max(Number(m.deliveredAt||0),Number(r.deliveredAt||0)),readAt:Math.max(Number(m.readAt||0),Number(r.readAt||0)),updatedAt:Math.max(Number(m.updatedAt||0),Number(r.updatedAt||0))});
+          }
+          const cutoff=Number(res.cutoff||0);
+          const rows=[...merged.values()].filter(m=>!cutoff||Number(m.createdAt||0)>=cutoff).sort((a,b)=>Number(a.createdAt||0)-Number(b.createdAt||0));
+          changed=!!res.snapshot||incoming.length>0||receipts.size>0||rows.length!==d.rows.length;
+          d.rows=rows;
+          d.cutoff=cutoff;
+          d.cursor=res.cursor||d.cursor||'';
+          d.knownMsgRev=res.msgRev||''; d.knownRcptRev=res.rcptRev||''; d.knownPrefRev=res.prefRev||'';
+          if(incoming.some(m=>m.decryptFailed)){d.cursor='';d.full=0;d.failures=2;d.cryptoBackoff=true;}
+          else if(res.more){d.knownMsgRev='';d.knownRcptRev='';d.knownPrefRev='';d.dirty=true;}
+          else if(full||res.snapshot)d.full=Date.now();
+        }
+        d.at=Date.now();d.empty=changed?0:d.empty+1;if(!d.cryptoBackoff)d.failures=0;d.cryptoBackoff=false;
+        traceFriends('chat_sync_end',{action:'chat_sync',source:'chat_manager',trigger:syncTrigger,mode:res.notModified?'not_modified':res.snapshot?'snapshot':'delta',durationMs:performance.now()-syncStartedAt,items:changed?d.rows.length:0});
         if(changed)for(const view of d.views){try{view(this._liveRows(d));}catch(e){console.warn('chat_view_error',e.name);}}
       })().catch(err=>{
         d.failures=(d.failures||0)+1;
-        traceFriends('chat_sync_error',{action:'chat_poll',source:'chat_manager',trigger:syncTrigger,mode:full?'initial':'revision',durationMs:performance.now()-syncStartedAt,code:err?.message||''});
-        if(/friendship_required|player_not_registered/.test(err.message)){d.rows=[];d.known={};d.full=0;for(const view of d.views)view([]);}
+        traceFriends('chat_sync_error',{action:'chat_sync',source:'chat_manager',trigger:syncTrigger,mode:full?'snapshot':'delta',durationMs:performance.now()-syncStartedAt,code:err?.message||''});
+        if(/friendship_required|player_not_registered/.test(err.message)){d.rows=[];d.cursor='';d.knownMsgRev='';d.knownRcptRev='';d.knownPrefRev='';d.full=0;for(const view of d.views)view([]);}
         throw err;
       }).finally(()=>{
         d.task=null;
-        const wait=d.failures?Math.min(120000,15000*2**d.failures):d.dirty?300:[15000,30000,60000][Math.min(2,d.empty)];
-        d.dirty=false;this._armChat(d,wait);
+        const visible=typeof document==='undefined'||!document.hidden;
+        const active=!!d.views.size&&visible;
+        const wait=d.failures?Math.min(120000,15000*2**d.failures):d.dirty?150:(active?2000:0);
+        d.dirty=false;
+        if(active)this._armChat(d,wait);
         if(!d.views.size&&this._dialogs.get(id)===d)this._dialogs.delete(id);
       });
     }
@@ -469,7 +518,7 @@ export class FriendsCore {
       d.generation=(d.generation||0)+1;
       d.rows=[];d.known={};d.full=0;d.at=Date.now();d.empty=0;
       for(const view of d.views){try{view([]);}catch(e){console.warn('chat_view_error',e.name);}}
-      this.wakeChat(id,800);
+      this.wakeChat(id,0);
     }
     return result;
   }

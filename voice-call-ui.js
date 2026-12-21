@@ -1,4 +1,5 @@
 // /Friends/voice-call-ui.js
+import { probeDirectVoice } from './voice-direct-probe.js?v=9.6.48';
 // Голосовой звонок (WebRTC) вынесен из friends-ui.js 1:1, без изменения логики.
 const esc = v => String(v || '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' })[c]);
 const fmtChatTime = ts => {
@@ -33,6 +34,15 @@ export const openVoiceCallUi = ({ friendId, name = 'Друг', incoming = null, 
   let activityPublished = false;
   let endPromise = null;
   const pendingIce = [];
+  const directProbe = probeDirectVoice().catch(() => null);
+  const directGate = async () => {
+    const probe = await directProbe;
+    if (probe && probe.ok === false) {
+      setState('Прямое соединение недоступно', 'Сеть не позволяет прямой канал без TURN. Попробуйте другую сеть (Wi‑Fi или мобильную).');
+      return false;
+    }
+    return true;
+  };
   const publishVoiceState = (active, state) => {
     if (!active && !activityPublished) return;
     activityPublished = active === true;
@@ -138,10 +148,12 @@ export const openVoiceCallUi = ({ friendId, name = 'Друг', incoming = null, 
       const s = pc.connectionState;
       if (s === 'connecting') setState('Соединяем голосовой канал', 'Проверяем прямой маршрут/STUN/TURN.');
       if (s === 'connected') {
-        setState('Соединение установлено', 'Голосовой канал активен.');
+        clearInterval(pollTimer); pollTimer = 0;
+        setState('Соединение установлено', 'Прямой канал активен, сервер больше не опрашивается.');
         startTimer();
       }
-      if (s === 'failed') setState('Соединение не удалось', 'Попробуйте ещё раз. Для мобильных сетей нужен TURN.');
+      if (s === 'disconnected' && !closed && roomId && !pollTimer) pollSignals();
+      if (s === 'failed') setState('Соединение не удалось', 'Сеть не позволила прямое соединение. Попробуйте другую сеть.');
       if (s === 'disconnected') setState('Связь временно прервалась', 'Ожидаем восстановление WebRTC.');
     };
     return pc;
@@ -242,6 +254,7 @@ export const openVoiceCallUi = ({ friendId, name = 'Друг', incoming = null, 
   };
   const startOutgoing = async () => {
     callBtn.disabled = true;
+    if (!(await directGate())) { callBtn.disabled = false; return; }
     setState('Создаём звонок', 'Готовим комнату и отправляем push-вызов другу.');
     try {
       const res = await core.createVoiceCall({ toFriendId: friendId, peerId: myPeerId });
@@ -259,6 +272,7 @@ export const openVoiceCallUi = ({ friendId, name = 'Друг', incoming = null, 
   };
   const answerIncoming = async () => {
     callBtn.disabled = true;
+    if (!(await directGate())) { callBtn.disabled = false; return; }
     setState('Отвечаем на звонок', 'Подключаем микрофон и присоединяемся к комнате.');
     try {
       const res = await core.joinVoiceCall({ friendId, callId, roomId, roomSecret, peerId: myPeerId });

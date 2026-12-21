@@ -256,14 +256,14 @@ export const openTextChatModal = ({ friendId, name = 'Друг', core, openModal
   };
   const pushIncomingMessage = msg => {
     if(closed||document.hidden||msg?.fromFriendId!==friendId)return false;
-    return core.wakeChat(friendId,150);
+    return core.wakeChat(friendId,0);
   };
   const sendText = async text => {
     const sentReply = replyTo;
     const localId = `local-${Date.now()}-${Math.random().toString(16).slice(2)}`;
     const localMsg = { msgId: localId, clientMsgId: localId, fromFriendId: core.identity?.friendId, text, replyToMsgId: sentReply?.msgId || '', replyText: sentReply?.text || '', createdAt: Date.now(), deliveredAt: 0, readAt: 0, localStatus: 'sending', cryptoVersion: 2, encrypted: true };
     append(localMsg);
-    core.wakeChat(friendId,15000);
+    core.wakeChat(friendId,2000);
     replyTo = null;
     renderReply();
     try {
@@ -457,7 +457,7 @@ export const openTextChatModal = ({ friendId, name = 'Друг', core, openModal
     if(document.hidden){unsubscribe?.();unsubscribe=null;}
     else if(!closed&&!unsubscribe)unsubscribe=core.watchChat(friendId,showSnapshot);
   };
-  const activate=()=>core.wakeChat(friendId,15000);
+  const activate=()=>core.wakeChat(friendId,2000);
   const online=()=>{core.wakeChat(friendId);void core.flushChatOutbox().catch(()=>{});};
   cleanupObserver=new MutationObserver(()=>{if(!ov.isConnected)dispose();});
   cleanupObserver.observe(document.body,{childList:true,subtree:true});
