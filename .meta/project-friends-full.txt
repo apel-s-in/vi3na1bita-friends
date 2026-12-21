@@ -59,7 +59,7 @@ vi3na1bita-friends/
 ├── voice-call-ui.js
 └── voice-direct-probe.js
 
-Сгенерировано: 2026-12-21 14:18:09 UTC
+Сгенерировано: 2026-12-21 14:52:11 UTC
 
 //=================================================
 // FILE: /.github/workflows/deploy.yml
@@ -764,13 +764,13 @@ try {
     body{position:fixed;inset:0}
     .vf-app{position:fixed !important;inset:0 !important;max-width:420px;margin:0 auto}
   </style>
-  <link rel="stylesheet" href="./styles.css?v=9.6.50">
+  <link rel="stylesheet" href="./styles.css?v=9.6.51">
 </head>
 <body>
   <main class="vf-app" id="app"></main>
   <script type="module">
-    import { FriendsCore } from './friends-core.js?v=9.6.50';
-    import { mountFriendsUI } from './friends-ui.js?v=9.6.50';
+    import { FriendsCore } from './friends-core.js?v=9.6.51';
+    import { mountFriendsUI } from './friends-ui.js?v=9.6.51';
 
     const core = new FriendsCore();
     const root = document.getElementById('app');
@@ -1127,7 +1127,7 @@ if(!this.pc)delay=10000;else if(this.dc?.readyState==='open'){clearTimeout(this.
 // FILE: /chat-text-ui.js
 // /Friends/chat-text-ui.js
 // Текстовый чат: UI, optimistic-send, reply/quote, reactions, retry, adaptive polling.
-import { openCryptoDevicesUi } from './crypto-devices-ui.js?v=9.6.50';
+import { openCryptoDevicesUi } from './crypto-devices-ui.js?v=9.6.51';
 const esc = v => String(v || '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' })[c]);
 const fmtChatTime = ts => {
   const d = new Date(Number(ts || Date.now()));
@@ -1977,7 +1977,7 @@ import { traceFriends } from '../scripts/core/friends-diagnostics.js';
 // Data + identity + network для модуля Друзья. Без DOM.
 import { assertServerAvailable, registerServerBackoff } from '../scripts/core/social-session.js';
 import { meteredJsonFetch, recordSuppressedCloudAttempt } from '../scripts/core/cloud-usage-meter.js';
-import { FriendsCrypto } from './friends-crypto.js?v=9.6.50';
+import { FriendsCrypto } from './friends-crypto.js?v=9.6.51';
 const SIGNALING_URL = 'https://functions.yandexcloud.net/d4e2epg33mkshjoar6av';
 export const CHAT_E2EE_V2 = true;
 const safe = v => String(v == null ? '' : v).trim();
@@ -2389,6 +2389,7 @@ export class FriendsCore {
         if(this._dialogs.get(id)!==d||owner!==this.identity?.friendId)throw new Error('friends_identity_changed');
         if((d.generation||0)!==generation)return;
         let changed=false;
+        d.snapshotNoCursor=false;
         if(res.notModified){
           d.knownMsgRev=res.msgRev||d.knownMsgRev||''; d.knownRcptRev=res.rcptRev||d.knownRcptRev||''; d.knownPrefRev=res.prefRev||d.knownPrefRev||'';
           if(res.cursor)d.cursor=res.cursor;
@@ -2421,6 +2422,7 @@ export class FriendsCore {
           d.cutoff=cutoff;
           d.cursor=res.cursor||d.cursor||'';
           d.knownMsgRev=res.msgRev||''; d.knownRcptRev=res.rcptRev||''; d.knownPrefRev=res.prefRev||'';
+          d.snapshotNoCursor=res.snapshot===true&&!res.cursor;
           if(incoming.some(m=>m.decryptFailed)){d.cursor='';d.full=0;d.failures=2;d.cryptoBackoff=true;}
           else if(res.more){d.knownMsgRev='';d.knownRcptRev='';d.knownPrefRev='';d.dirty=true;}
           else if(full||res.snapshot)d.full=Date.now();
@@ -2437,7 +2439,7 @@ export class FriendsCore {
         d.task=null;
         const visible=typeof document==='undefined'||!document.hidden;
         const active=!!d.views.size&&visible;
-        const wait=d.failures?Math.min(120000,15000*2**d.failures):d.dirty?150:(active?2000:0);
+        const wait=d.failures?Math.min(120000,15000*2**d.failures):d.dirty?150:(active?(d.snapshotNoCursor?10000:2000):0);
         d.dirty=false;
         if(active)this._armChat(d,wait);
         if(!d.views.size&&this._dialogs.get(id)===d)this._dialogs.delete(id);
@@ -2942,10 +2944,10 @@ export default FriendsCrypto;
 import { openGameRecovery } from './game-recovery-ui.js?v=session-27';
 // /Friends/friends-ui.js
 // UI поверх FriendsCore: список друзей + добавление (ссылка/код/QR/почта).
-import { getPlayableGames } from './games-registry.js?v=9.6.50';
-import { createFriendsModalAdapter } from './modal-adapter.js?v=9.6.50';
-import { openTextChatModal } from './chat-text-ui.js?v=9.6.50';
-import { openVoiceCallUi } from './voice-call-ui.js?v=9.6.50';
+import { getPlayableGames } from './games-registry.js?v=9.6.51';
+import { createFriendsModalAdapter } from './modal-adapter.js?v=9.6.51';
+import { openTextChatModal } from './chat-text-ui.js?v=9.6.51';
+import { openVoiceCallUi } from './voice-call-ui.js?v=9.6.51';
 const esc = v => String(v || '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' })[c]);
 const renderFeatureCards = () => `
   <div class="friends-feature-grid">
@@ -3567,7 +3569,7 @@ export default {
 //=================================================
 // FILE: /voice-call-ui.js
 // /Friends/voice-call-ui.js
-import { probeDirectVoice } from './voice-direct-probe.js?v=9.6.48';
+import { probeDirectVoice } from './voice-direct-probe.js?v=9.6.51';
 // Голосовой звонок (WebRTC) вынесен из friends-ui.js 1:1, без изменения логики.
 const esc = v => String(v || '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' })[c]);
 const fmtChatTime = ts => {
